@@ -318,8 +318,11 @@ sv_child:
     svc     0
 kv_child:
     // attr/exec = vendor_modprobe (same as grandchild), then
-    // /vendor/bin/insmod <ko_target> nokprobe=1 allow_shell=1
-    // nopolicy=1
+    // /vendor/bin/insmod <ko_target> nokprobe=1 allow_shell=1 nopolicy=1
+    // NOTE (GXDH): nopolicy=1 is REQUIRED. Dropping it makes the KKO
+    // publish its SELinux policy at init and the device hard-resets
+    // (verified 2026-10-18 05:10; same class of failure as text/rodata
+    //  patches under RKP).
     mov     x0, -100
     adr     x1, attr_exec
     movl    x2, (O_WRONLY|O_CLOEXEC)

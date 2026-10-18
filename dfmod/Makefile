@@ -3,6 +3,10 @@
 #   bash /home/tim/exploit/gxdh-build/gxdh-make.sh M=$PWD modules
 obj-m += df_stager.o
 obj-m += df_self_v4b.o
+obj-m += df_perm_v6.o
+obj-m += df_sel_lsm.o
+obj-m += df_stage_lsm.o
+obj-m += df_stage_perm.o
 
 # GXDH: suppress CFI instrumentation for indirect calls (HZC2/GXDH-proven
 # modules load without CFI instrumentation).
