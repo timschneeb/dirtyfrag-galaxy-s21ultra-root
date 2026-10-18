@@ -8,6 +8,10 @@ obj-m += df_sel_lsm.o
 obj-m += df_stage_lsm.o
 obj-m += df_stage_perm.o
 
+# SELinux internals (policydb/permissive_map) for the permissive stager
+ccflags-y += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include -I$(srctree)/security/selinux/ss \
+             -I$(objtree)/security/selinux -I$(objtree)/security/selinux/include
+
 # GXDH: suppress CFI instrumentation for indirect calls (HZC2/GXDH-proven
 # modules load without CFI instrumentation).
 ccflags-y += -fno-sanitize=cfi
