@@ -7,9 +7,11 @@
 
 int find_hook_target(const char *libcxx, const char *symname,
                      uint64_t *hook_target, uint64_t *payload_target,
-                     uint32_t *first_instruction, struct Reporter *reporter) {
+                     uint64_t *payload_limit, uint32_t *first_instruction,
+                     struct Reporter *reporter) {
     *hook_target = 0;
     *payload_target = 0;
+    *payload_limit = 0;
 
     int fd = open(libcxx, O_RDONLY);
     if (fd < 0) {
@@ -37,17 +39,23 @@ int find_hook_target(const char *libcxx, const char *symname,
 
     uint64_t executable_off = 0;
     uint64_t executable_vaddr = 0;
+    int found_exec = 0;
     for (int i = 0; i < hdr.e_phnum; i++) {
         Elf64_Phdr phdr;
         if (read(fd, (char *)&phdr, sizeof(phdr)) < 0) {
             REPORTLN("read phdr[%d] failed: %s", i, strerror(errno));
             close(fd); return 1;
         }
-        if (phdr.p_type == PT_LOAD && (phdr.p_flags & PF_X)) {
+        if (!found_exec && phdr.p_type == PT_LOAD && (phdr.p_flags & PF_X)) {
             *payload_target = phdr.p_offset + phdr.p_filesz;
             executable_off   = phdr.p_offset;
             executable_vaddr = phdr.p_vaddr;
-            break;
+            found_exec = 1;
+            continue;
+        }
+        if (found_exec && phdr.p_type == PT_LOAD && phdr.p_offset > executable_off) {
+            if (*payload_limit == 0 || phdr.p_offset < *payload_limit)
+                *payload_limit = phdr.p_offset;
         }
     }
 

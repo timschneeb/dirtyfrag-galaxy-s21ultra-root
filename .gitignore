@@ -16,3 +16,14 @@ lkm/*.lto.o
 lkm/modules.order
 lkm/Module.symvers
 dfmod/archive/
+toolchains/
+dirtyfrag.apk
+app/src/main/jni/kko-kernelsu.ko
+dfmod/*.o
+dfmod/*.ko
+dfmod/*.lto.o
+dfmod/*.mod
+dfmod/*.mod.c
+dfmod/.*.cmd
+dfmod/modules.order
+dfmod/Module.symvers

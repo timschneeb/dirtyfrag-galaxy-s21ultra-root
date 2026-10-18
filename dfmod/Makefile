@@ -1,7 +1,12 @@
-# DirtyFrag stager module build (SM-G991B/HZC2, 5.4.242).
-# Usage: make KDIR=/path/to/kernel-G991BXXSJHZC2
-# Toolchain: clang-11 (S21/toolchains/clang-r383902) must be in PATH.
+# DirtyFrag stage-2 module build (SM-G998B/GXDH, 5.4.242-28575149).
+# Usage (out-of-tree, recommended):
+#   bash /home/tim/exploit/gxdh-build/gxdh-make.sh M=$PWD modules
 obj-m += df_stager.o
+obj-m += df_self_v4b.o
+
+# GXDH: suppress CFI instrumentation for indirect calls (HZC2/GXDH-proven
+# modules load without CFI instrumentation).
+ccflags-y += -fno-sanitize=cfi
 
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) ARCH=arm64 LLVM=1 modules
