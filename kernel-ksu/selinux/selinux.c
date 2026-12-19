@@ -48,13 +48,12 @@ u32 ksu_file_sid __read_mostly = 0;
  * NOT calling convention). Under global permissive the domain is decorative:
  * uid-0 creds already pass everything. Stub the transition (su works,
  * policy-format bug tracked separately for hide/file-labeling). */
+static int transive_to_domain_real(const char *domain, struct cred *cred,
+                                   bool clear_exec_sid);
+
 static int transive_to_domain(const char *domain, struct cred *cred, bool clear_exec_sid)
 {
-    (void)domain;
-    (void)cred;
-    (void)clear_exec_sid;
-    pr_info("transive_to_domain: stubbed (permissive carries)\n");
-    return 0;
+    return transive_to_domain_real(domain, cred, clear_exec_sid);
 }
 
 static int transive_to_domain_real(const char *domain, struct cred *cred, bool clear_exec_sid)
@@ -71,7 +70,7 @@ static int transive_to_domain_real(const char *domain, struct cred *cred, bool c
         pr_err("tsec == NULL!\n");
         return -1;
     }
-    error = ksu_b_security_secid_to_secctx(domain, strlen(domain), &sid);
+    error = ksu_b_security_secctx_to_secid(domain, strlen(domain), &sid);
     if (error) {
         pr_info("security_secctx_to_secid %s -> sid: %d, error: %d\n", domain, sid, error);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/err.h>
+#include <linux/cred.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/magic.h>
@@ -8,6 +9,7 @@
 #include "security.h"
 #include "ss/services.h"
 #include "selinux/policy_types.h"
+#include "selinux/selinux.h"
 #include "compat/selinux_policy_54.h"
 #include "infra/symbol_resolver.h"
 
@@ -35,6 +37,8 @@ static int policy_stamp(struct ksu_policy_stamp_54 *stamp)
 ksu_policy_t *ksu_policy_54_snapshot(void)
 {
     struct ksu_policy_stamp_54 before, after;
+    struct cred *reader_cred;
+    const struct cred *saved_cred;
     struct file *file;
     struct policydb *db;
     ksu_policy_t *snapshot;
@@ -48,12 +52,26 @@ ksu_policy_t *ksu_policy_54_snapshot(void)
     ret = policy_stamp(&before);
     if (ret)
         return ERR_PTR(ret);
+    /* Reading /sys/fs/selinux/policy requires the security:read_policy
+     * permission in addition to selinuxfs file read. In this firmware policy
+     * only adbd holds read_policy; init/shell do not. Run the snapshot read
+     * under a temporary adbd-SID cred so the edit helper (init/root) can
+     * acquire the immutable snapshot. */
+    reader_cred = ksu_b_prepare_creds();
+    if (!reader_cred)
+        return ERR_PTR(-ENOMEM);
+    setup_selinux("u:r:adbd:s0", reader_cred);
+    saved_cred = override_creds(reader_cred);
     /* The native open serializes an immutable buffer under fsi->mutex.
      * Preserve normal VFS and SELinux access checks and propagate denials.
      */
     file = filp_open("/sys/fs/selinux/policy", O_RDONLY, 0);
-    if (IS_ERR(file))
-        return ERR_CAST(file);
+    if (IS_ERR(file)) {
+        ret = PTR_ERR(file);
+        revert_creds(saved_cred);
+        ksu_b_abort_creds(reader_cred);
+        return ERR_PTR(ret);
+    }
     ret = -EINVAL;
     if (file_inode(file)->i_sb->s_magic != SELINUX_MAGIC ||
         !S_ISREG(file_inode(file)->i_mode))
@@ -96,6 +114,8 @@ ksu_policy_t *ksu_policy_54_snapshot(void)
         goto free_data;
     }
     fput(file);
+    revert_creds(saved_cred);
+    ksu_b_abort_creds(reader_cred);
     db = ksu_policy_54_parse(data, used);
     vfree(data);
     if (IS_ERR(db))
@@ -119,5 +139,7 @@ free_data:
     vfree(data);
 close_file:
     fput(file);
+    revert_creds(saved_cred);
+    ksu_b_abort_creds(reader_cred);
     return ERR_PTR(ret);
 }

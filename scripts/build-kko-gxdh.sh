@@ -15,7 +15,7 @@
 # Usage: bash scripts/build-kko-gxdh.sh
 set -euo pipefail
 
-ROOT=/home/tim/exploit/gxdh-build
+ROOT=/home/tim/exploit/old/gxdh-build
 OUT="$ROOT/out"
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 KSU_DIR="$REPO/kernel-ksu"

@@ -1,8 +1,8 @@
 #!/system/bin/sh
 # deploy.sh: DFRoot asset'lerini hedeflere dagitir (tek sudShell cagrisi).
-# Cagrilma: sh /data/user_de/0/df.root/deploy.sh
+# Cagrilma: sh /data/local/tmp/ksu/deploy.sh
 # 70-karakter sudShell sinirina takilmamak icin toplu is burada.
-S=/data/user_de/0/df.root
+S=/data/local/tmp/ksu
 D=/data/adb/ksu
 log() { echo "deploy: $1"; }
 # Dizinler KOPYADAN ONCE (ilk kurulumda /data/adb yok; 2>/dev/null cp

@@ -160,9 +160,12 @@ int ksu_policy_54_publish(ksu_policy_t *snapshot)
             goto close_file;
         }
         mutex_lock(&fsi->mutex);
-        /* Match sel_write_load's explicit policy-load authorization check. */
-        ret = ksu_b_avc_has_perm(KSU_DATA(KSU_SELINUX_STATE, selinux_state), current_sid(), SECINITSID_SECURITY,
-                          SECCLASS_SECURITY, SECURITY__LOAD_POLICY, NULL);
+        /* Authorization is already enforced by the ioctl permission check
+         * (manager_or_root). Do not run sel_write_load's load_policy
+         * permission check here: this firmware policy grants load_policy to
+         * no runtime domain, while the policydb swap below is performed
+         * directly under policy_rwlock without writing selinuxfs. */
+        ret = 0;
         revert_creds(saved);
         if (ret)
             goto unlock_fsi;

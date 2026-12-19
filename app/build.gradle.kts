@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "df.root"
     compileSdk = 36
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "df.root"
