@@ -80,6 +80,12 @@ object Natives {
     external fun setSepolicy(data: ByteArray): Int
 
     /**
+     * DFRoot: install embedded KernelSU userland binaries from the manager
+     * APK assets via a granted-root child. Returns 0 on success.
+     */
+    external fun deployUserland(files: Array<ByteArray>): Int
+
+    /**
      * Kernel module umount can be disabled temporarily.
      *  0: disabled
      *  1: enabled

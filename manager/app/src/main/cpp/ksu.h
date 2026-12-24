@@ -38,6 +38,10 @@ int get_app_profile(app_profile *profile);
 // Sepolicy batch (o1s: ksud yok, Manager dogrudan ioctl yapar)
 int set_sepolicy_batch(const uint8_t *data, size_t len);
 
+// DFRoot manager self-bootstrap: manager-owned driver fd + embedded userland.
+int get_ksu_driver_fd();
+int deploy_userland_files(const uint8_t *const *data, const size_t *lens, int count);
+
 // Su compat
 bool set_su_enabled(bool enabled);
 

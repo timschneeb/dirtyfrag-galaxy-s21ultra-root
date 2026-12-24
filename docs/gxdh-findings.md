@@ -4,6 +4,16 @@ Target device: **Samsung Galaxy S21 Ultra 5G, SM-G998B (`p3s`), Android 14,
 build `G998BXXSBGXDH`, kernel `5.4.242-28575149-abG998BXXSBGXDH`**.
 Verified on a locked-bootloader device. Root is ephemeral per boot.
 
+> **2026-12-24 update:** the steps below were the original manual bring-up
+> (helpers + `dfpol` on every boot). The app now automates them: DFRoot waits
+> for KKO, closes its native window, and launches the manager
+> (`com.gxdh.kernelsu`), which applies embedded `pol_all.sepolicy` and deploys
+> `/data/adb/ksu` itself via `KSU_IOCTL_GRANT_ROOT` before libsu starts. DFRoot
+> also runs the exploit under a `specialUse` foreground service + wake lock,
+> so switching away no longer pauses/aborts the run. See
+> `README.md` and `docs/background-bootstrap.md`. The historical findings
+> below still describe the underlying exploit/policy behavior.
+
 ## Current status (working)
 
 - **Exploit chain**: DirtyFrag page-cache writes → `crash_dump64` splicehelper
@@ -130,11 +140,14 @@ Consequences for the implementation:
     the same block if a write fails while backgrounded.
   - `do_one_write_cbc` logs FIONREAD `pipe_before`/`pipe_after` and errno on
     splice failures.
-  - `MainActivity` has a static `runActive` single-flight guard; the `/dev/df`
-    poll continues while backgrounded and waits for foreground before loading;
-    a panic guard aborts loading if foreground never returns.
-  - Keep DFRoot foreground/awake and do not launch a second run; overlapping
-    runs corrupted the carrier page cache in earlier testing.
+  - Updated 2026-12-24: the activity now starts `ExploitService` (foreground
+    service + partial wake lock), keeps `g_foreground` true while the service
+    runs, and no longer aborts the `/dev/df` wait or load when backgrounded.
+    An explicit background test on the phone is still pending; see
+    `docs/background-bootstrap.md`.
+  - The earlier manual rule was: keep DFRoot foreground/awake and do not
+    launch a second run; overlapping runs corrupted the carrier page cache in
+    earlier testing.
 
 ### Carrier page-cache eviction / retry
 
@@ -321,20 +334,21 @@ when retesting; the FUSE view can show stale content if a filename is reused.
   editing for another tree. KKO build uses NDK llvm-objcopy to force an empty
   `__versions` section (upstream artifact shape; modpost warnings accepted).
 - APK build: `./build.sh` → `dirtyfrag.apk`.
-- Manager 32601 was installed as `me.weishu.kernelsu`; KKO validates the
-  expected signing cert (`0x57a`, hash above) and manager appid was reported as
-  10473.
+- Manager 32601 is now installed as `com.gxdh.kernelsu` (custom port package,
+  signing cert SHA-256 `9097533f...` matching KKO's expected signer); earlier
+  logs in this file mention `me.weishu.kernelsu` from the pre-port build.
 - Device testing status channel:
   `run-as df.root` reads app trace in `/data/user_de/0/df.root/trace.log`;
   `dumpsys window`, `/proc/modules`, `logcat`, and `/sdcard/*.txt` status files
   provide verification.
-- Do not touch or relaunch DFRoot during a run; a background/cached UID drops
-  the UDP splice path and overlapping runs corrupt carrier page-cache state.
+- Avoid overlapping runs; background switching is now supported by
+  `ExploitService` (see `docs/background-bootstrap.md`), but force-stopping or
+  swiping the app away during a run can still kill the exploit.
 
 ## Known issues / limitations
 
-- Reboot loses KKO and all live SELinux changes; re-run exploit + `dfpol
-  pol_all.bin all` to restore root/manager.
+- Reboot loses KKO and all live SELinux changes; re-run DFRoot's exploit
+  (manager auto-applies its embedded policy/userland on launch).
 - `/dev/dfINIT` marker never appears due KKO init running as `vendor_modprobe`;
   harmless for root functionality.
 - Bare `/system/bin/su` does not exist on this firmware; use

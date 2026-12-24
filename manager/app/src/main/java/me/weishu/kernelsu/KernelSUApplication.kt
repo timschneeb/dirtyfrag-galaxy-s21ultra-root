@@ -44,6 +44,12 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
             return
         }
 
+        // DFRoot: apply SELinux policy + deploy userland before any libsu use.
+        val bootstrapReady = ManagerBootstrap.ensureReady(this)
+        if (!bootstrapReady) {
+            android.util.Log.w("KsuDFRoot", "bootstrap not ready; deferring app list load")
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val prefs = this.getSharedPreferences("settings", MODE_PRIVATE)
             val enable = prefs.getBoolean("enable_predictive_back", false)
@@ -51,8 +57,10 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
             setEnableOnBackInvokedCallback(applicationInfo, enable)
         }
 
-        val superUserViewModel = ViewModelProvider(this)[SuperUserViewModel::class.java]
-        superUserViewModel.loadAppList()
+        if (bootstrapReady && ManagerBootstrap.claimLoadList()) {
+            val superUserViewModel = ViewModelProvider(this)[SuperUserViewModel::class.java]
+            superUserViewModel.loadAppList()
+        }
 
         val webroot = File(dataDir, "webroot")
         if (!webroot.exists()) {

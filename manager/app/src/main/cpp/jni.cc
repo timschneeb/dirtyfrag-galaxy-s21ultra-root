@@ -359,6 +359,55 @@ Java_me_weishu_kernelsu_Natives_setSepolicy(JNIEnv *env, jobject thiz, jbyteArra
     return ret;
 }
 
+// DFRoot: deploy the 7 embedded userland files in one granted-root child.
+extern "C"
+JNIEXPORT jint JNICALL
+Java_me_weishu_kernelsu_Natives_deployUserland(JNIEnv *env, jobject thiz, jobjectArray files) {
+    (void)thiz;
+    if (!files) {
+        return -EINVAL;
+    }
+    constexpr int kCount = 7;
+    if (env->GetArrayLength(files) != kCount) {
+        return -EINVAL;
+    }
+    const uint8_t *ptrs[kCount] = {};
+    size_t lens[kCount] = {};
+    jbyteArray arr[kCount] = {};
+    jbyte *elems[kCount] = {};
+    int ret = -ENOMEM;
+    for (int i = 0; i < kCount; ++i) {
+        arr[i] = static_cast<jbyteArray>(env->GetObjectArrayElement(files, i));
+        if (!arr[i]) {
+            ret = -EINVAL;
+            goto done;
+        }
+        jsize len = env->GetArrayLength(arr[i]);
+        if (len <= 0) {
+            ret = -EINVAL;
+            goto done;
+        }
+        elems[i] = env->GetByteArrayElements(arr[i], nullptr);
+        if (!elems[i]) {
+            ret = -ENOMEM;
+            goto done;
+        }
+        ptrs[i] = reinterpret_cast<const uint8_t *>(elems[i]);
+        lens[i] = static_cast<size_t>(len);
+    }
+    ret = deploy_userland_files(ptrs, lens, kCount);
+done:
+    for (int i = 0; i < kCount; ++i) {
+        if (elems[i]) {
+            env->ReleaseByteArrayElements(arr[i], elems[i], JNI_ABORT);
+        }
+        if (arr[i]) {
+            env->DeleteLocalRef(arr[i]);
+        }
+    }
+    return ret;
+}
+
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_me_weishu_kernelsu_Natives_isKernelUmountEnabled(JNIEnv *env, jobject thiz) {

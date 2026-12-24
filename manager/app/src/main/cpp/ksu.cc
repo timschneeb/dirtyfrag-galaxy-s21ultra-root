@@ -63,6 +63,21 @@ static inline int scan_driver_fd() {
     return found;
 }
 
+int get_ksu_driver_fd() {
+    for (int i = 0; i < 60; ++i) {
+        if (fd >= 0) {
+            return fd;
+        }
+        int found = scan_driver_fd();
+        if (found >= 0) {
+            fd = found;
+            return fd;
+        }
+        usleep(50000);
+    }
+    return -1;
+}
+
 template<typename... Args>
 static int ksuctl(unsigned long op, Args &&... args) {
 

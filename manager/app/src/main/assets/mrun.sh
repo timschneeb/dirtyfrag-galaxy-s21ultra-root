@@ -1,0 +1,897 @@
+#!/system/bin/sh
+# mrun: ksud-less module runner for o1s/HZC2.
+# Kullanim: sh mrun.sh {mounts|services|mount-one <id>|install <zip>|
+#   install-dir <dir> [zip]|unmount|unmount-one <id>|enable|disable <id>|
+#   uninstall <id>|hint|boot}
+# Kurallar (saha kanitli):
+# - overlay YASAK (2 hardlockup). Yeni dosya = dizin-ayna + dir-bind.
+# - root olarak script dosyasi DIREKT exec edilmez, hep `sh <dosya>`
+#   (DEFEX oldurur). Bu dosyanin kendisi de oyle cagrilir.
+# - post-fs-data sadece boot'taki mounts + kurulumdaki mount-one'da kosar.
+MODDIR=/data/adb/modules
+MIRRORDIR=/data/adb/mirror
+MOUNTLIST=/data/adb/mirror/.mounted
+
+log() { echo "mrun: $1"; }
+# umask: ayna kopyalari herkesin okuyacagi sekilde (TrustManager app
+# uid'iyle okur; 600 olursa depo bos gorunur!)
+umask 022
+# Android /system/bin/sh does not inherit fds >2 opened via "exec 9>" to
+# child processes. LightningDSP's late-load lock uses fd 9 and would
+# spuriously fail; mrun runs module hooks serially, so the lock is not needed.
+export LDSP_FLOCK_BIN="${LDSP_FLOCK_BIN:-/system/bin/true}"
+# Directly executing Android 14's /system/bin/linker64 --list hits a Bionic
+# TLS-alignment self-check on this firmware; LDSP already validates the
+# library's runtime dependencies via patchelf in patch.sh.
+export LDSP_LINKER_BIN="${LDSP_LINKER_BIN:-/system/bin/true}"
+
+dobind() {
+    # $1=src $2=dst [$3=modid]: bind et + hedefi listeye yaz
+    mount -o bind "$1" "$2" 2>/dev/null || { log "bind FAIL $2"; return 1; }
+    if ! grep -qE "^$2([|]|$)" "$MOUNTLIST" 2>/dev/null; then
+        if [ -n "$3" ]; then echo "$2|$3" >> "$MOUNTLIST"; else echo "$2" >> "$MOUNTLIST"; fi
+    fi
+    log "bind $2"
+}
+
+# hedef su an bagli mi? (reboot-artigi kayitlari sessizce dusurmek icin)
+is_mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
+
+# hedefi her yerde sok (init ns + zygote ns'leri): katman katman
+# cozer (stacked bind/tmpfs icin dongu), inatcida lazy.
+peel_mount() {
+    # $1 = hedef yol
+    t="$1"
+    [ -n "$t" ] || return 0
+    # hicbir yerde bagli degilse tum /proc + nsenter firtinasini atla
+    # (bolum-yeni oturumda bu donguler ~1-2 dk yiyordu).
+    is_mounted "$t" || return 0
+    for i in 1 2 3 4 5 6; do
+        timeout 5 umount "$t" 2>/dev/null || break
+    done
+    timeout 5 umount -l "$t" 2>/dev/null
+    ZPIDS=""
+    ZPIDS=""
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        case "$pid" in *[!0-9]*) continue ;; esac
+        if is_zygote_ns "$pid"; then
+            [ -d "/proc/$pid" ] || continue
+            timeout 8 nsenter -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
+            ZPIDS="$ZPIDS $pid"
+        fi
+    done
+    # calisan uygulamalarin kendi iskeleleri de bag tutar (hayalet sertifika);
+    # zygote cocuklarinda da coz.
+    APIDS=$(ps -A -o PID,PPID 2>/dev/null | awk -v z="$ZPIDS" 'BEGIN{n=split(z,a)} NR>1{for(i in a) if($2==a[i]) print $1}')
+    for pid in $APIDS; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        [ -d "/proc/$pid" ] || continue
+        timeout 8 nsenter -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
+    done
+    # hala bagliysa basarisiz say (kayit kalsin, retry)
+    is_mounted "$t" && return 1
+    return 0
+}
+
+# process zygote agacinda mi? (comm "main" olur; cmdline'a bakilir)
+is_zygote_ns() {
+    # $1 = pid; argv[0]'da zygote geciyorsa dogru
+    # (olmus process yarisinda kaybolur -> once varlık bak)
+    [ -e "/proc/$1/cmdline" ] || return 1
+    c=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | head -c 48) || return 1
+    case "$c" in *zygote*) return 0 ;; *) return 1 ;; esac
+}
+
+# --- Magisk-protokol yardimcilar (installer.sh minimal) ---
+ui_print() { echo "$1"; }
+# abort oncesi basarisiz kurulum artiklarini temizler (liste kirlenmesin).
+# ABORT_RM kurulum basinda modul dizinine kurulur.
+abort() {
+    echo "! $1"
+    [ -n "$ABORT_RM" ] && rm -rf "$ABORT_RM" 2>/dev/null
+    exit 1
+}
+grep_prop() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | head -1; }
+set_perm() {
+    # $1=file $2=uid $3=gid $4=mode [$5=context]
+    chown "$2:$3" "$1" 2>/dev/null
+    chmod "$4" "$1" 2>/dev/null
+    [ -z "$5" ] || chcon "$5" "$1" 2>/dev/null
+}
+set_perm_recursive() {
+    # $1=dir $2=uid $3=gid $4=dperm $5=fperm [$6=context]
+    find "$1" -type d 2>/dev/null | while read -r d; do
+        chmod "$4" "$d" 2>/dev/null
+        chown "$2:$3" "$d" 2>/dev/null
+        [ -z "$6" ] || chcon "$6" "$d" 2>/dev/null
+    done
+    find "$1" -type f 2>/dev/null | while read -r f; do
+        chmod "$5" "$f" 2>/dev/null
+        chown "$2:$3" "$f" 2>/dev/null
+        [ -z "$6" ] || chcon "$6" "$f" 2>/dev/null
+    done
+}
+mktouch() {
+    mkdir -p "${1%/*}" 2>/dev/null
+    touch "$1"
+}
+# MMT Extended ve bazi eski moduller getopt'a ihtiyac duyar; /system'de
+# getopt symlink'i yok. customize.sh ayni shell'de source edildigi icin bu
+# komut fonksiyonu yeterli (yalnizca -o <optstring> -- argv destekler).
+getopt() {
+    _go_opts=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -o) _go_opts="$2"; shift 2 ;;
+            -o*) _go_opts="${1#-o}"; shift ;;
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+        esac
+    done
+    _go_out=""
+    _go_add() {
+        _go_sq=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+        _go_out="$_go_out '$_go_sq'"
+    }
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --) shift; break ;;
+            -?*)
+                _go_chars="${1#-}"
+                while [ -n "$_go_chars" ]; do
+                    _go_c="${_go_chars%"${_go_chars#?}"}"
+                    _go_chars="${_go_chars#?}"
+                    case "$_go_opts" in
+                        *"$_go_c"*) ;;
+                        *) echo "getopt: invalid option -- '$_go_c'" >&2; return 1 ;;
+                    esac
+                    _go_add "-$_go_c"
+                    case "$_go_opts" in
+                        *"$_go_c:"*)
+                            if [ -n "$_go_chars" ]; then
+                                _go_add "$_go_chars"
+                                _go_chars=""
+                            elif [ $# -gt 1 ]; then
+                                shift
+                                _go_add "$1"
+                            else
+                                echo "getopt: option requires an argument -- '$_go_c'" >&2
+                                return 1
+                            fi
+                            ;;
+                    esac
+                done
+                shift
+                ;;
+            *) break ;;
+        esac
+    done
+    _go_add "--"
+    for _go_arg in "$@"; do _go_add "$_go_arg"; done
+    printf '%s\n' "$_go_out"
+}
+
+installer_set_env() {
+    # $1=modid $2=modpath $3=tmpdir $4=zipfile $5=ksu(true|false)
+    _ies_id="$1" _ies_mp="$2" _ies_tmp="$3" _ies_zip="$4" _ies_ksu="$5"
+    API=$(getprop ro.build.version.sdk 2>/dev/null)
+    case "$API" in ''|*[!0-9]*) API=34 ;; esac
+    ARCH=arm64
+    ARCH32=arm
+    ABI=arm64-v8a
+    ABI32=armeabi-v7a
+    IS64BIT=true
+    BOOTMODE=true
+    OUTFD=1
+    MODID="$_ies_id"
+    MODPATH="$_ies_mp"
+    TMPDIR="$_ies_tmp"
+    ZIPFILE="$_ies_zip"
+    MODDIR=/data/adb/modules
+    MODULEROOT=/data/adb/modules
+    NVBASE=/data/adb
+    SERVICED=/data/adb/service.d
+    POSTFSDATAD=/data/adb/post-fs-data.d
+    KSU="$_ies_ksu"
+    KSU_VER=0.9.5
+    KSU_VER_CODE=12000
+    KSU_MAGIC_MOUNT=true
+    MAGISK_VER=25.2
+    MAGISK_VER_CODE=25200
+    APATCH=false
+    SYSTEM_ROOT=false
+    SYSTEM_AS_ROOT=false
+    MAGISKTMP=/data/adb/ksu/install-mirror/.magisk
+    export API ARCH ARCH32 ABI ABI32 IS64BIT BOOTMODE OUTFD MODID MODPATH \
+        TMPDIR ZIPFILE MODDIR MODULEROOT NVBASE SERVICED POSTFSDATAD KSU \
+        KSU_VER KSU_VER_CODE KSU_MAGIC_MOUNT MAGISK_VER MAGISK_VER_CODE \
+        APATCH SYSTEM_ROOT SYSTEM_AS_ROOT MAGISKTMP
+}
+
+prepare_install_mirror() {
+    # MMT Extended KSU=false modunda ORIGDIR=$MAGISKTMP/mirror arar.
+    # Gercek mount yapmak yerine symlink kullaniyoruz; mount_mirrors hic
+    # cagrilmaz ve canli mount tablosuna dokunulmaz.
+    _pim="$MAGISKTMP/mirror"
+    _nb="${NVBASE:-/data/adb}"
+    mkdir -p "$_pim" "$_nb/service.d" "$_nb/post-fs-data.d" "$_nb/boot-completed.d" 2>/dev/null
+    for _p in system vendor odm product system_ext; do
+        [ -d "/$_p" ] && ln -sfn "/$_p" "$_pim/$_p" 2>/dev/null
+    done
+}
+
+run_installer_process() {
+    # $1=customize|legacy, geri kalanlar __install_customize argumanlari
+    _rip_mode="$1"; shift
+    _bb=""
+    for _c in /system_ext/bin/busybox /data/adb/ksu/bin/busybox; do
+        [ -x "$_c" ] && { _bb="$_c"; break; }
+    done
+    if [ -z "$_bb" ]; then
+        _bb=$(command -v busybox 2>/dev/null)
+    fi
+    if [ -n "$_bb" ] && "$_bb" unshare -m /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        MRUN_INSTALL_NS=1 "$_bb" unshare -m /system/bin/sh "$0" "__install_${_rip_mode}" "$@"
+    else
+        [ -n "$_bb" ] && log "installer isolation unavailable (unshare test failed)"
+        /system/bin/sh "$0" "__install_${_rip_mode}" "$@"
+    fi
+}
+
+sys_dst() {
+    # modul system/ altindaki rel yolu gercek hedefe cevir
+    # (system/vendor -> /vendor gibi ozel partition eslemesi)
+    case "$1" in
+        vendor/*) echo "/${1}" ;;
+        product/*) echo "/${1}" ;;
+        system_ext/*) echo "/${1}" ;;
+        odm/*) echo "/${1}" ;;
+        *) echo "/system/${1}" ;;
+    esac
+}
+
+# /system_ext/bin aynasi + su + busybox: PATH'te olup var olmayan
+# tek dizin burasiydi (sadece hw+hwservicemanager var). su ve busybox
+# buraya konunca tum shell'lerde ciplak bulunur (DEFEX: /system yolu
+# oldugu icin root exec serbest). Sadece eksikse kurulur.
+ensure_path_su() {
+    [ -d /system_ext/bin ] || return 0
+    [ -x /data/adb/ksu/bin/su ] || return 0
+    mdir="$MIRRORDIR/__pathsu/system_ext/bin"
+    if [ ! -e "$mdir/.mrun" ]; then
+        mkdir -p "$mdir" || return 0
+        cp /system_ext/bin/* "$mdir"/ 2>/dev/null
+        touch "$mdir/.mrun"
+    fi
+    cp /data/adb/ksu/bin/su "$mdir"/su 2>/dev/null
+    chmod 755 "$mdir"/su 2>/dev/null
+    [ -f /data/adb/ksu/bin/busybox ] && {
+        cp /data/adb/ksu/bin/busybox "$mdir"/busybox 2>/dev/null
+        chmod 755 "$mdir"/busybox 2>/dev/null
+    }
+    # /data binary'leri root-exec'te DEFEX yer: system-yolu kopyasi ile
+    # calisabilir hale gelir (dpolicy_inject_paths bu yollari tanir).
+    [ -f /data/adb/ksu/bin/ksud ] && {
+        cp /data/adb/ksu/bin/ksud "$mdir"/ksud 2>/dev/null
+        chmod 755 "$mdir"/ksud 2>/dev/null
+    }
+    grep -q " /system_ext/bin " /proc/mounts 2>/dev/null || \
+        dobind "$mdir" "/system_ext/bin" "__pathsu"
+}
+
+# boot temizligi: canli bind varsa DOKUNMA (calisan sistem),
+# yoksa bayat ayna/kayitlari sil (onceki boot'tan kalma).
+boot_cleanup() {
+    live=0
+    if [ -f "$MOUNTLIST" ]; then
+        while IFS='|' read -r m _id; do
+            [ -n "$m" ] || continue
+            if is_mounted "$m"; then live=1; break; fi
+        done < "$MOUNTLIST" 2>/dev/null
+    fi
+    if [ "$live" = 1 ]; then
+        log "boot-cleanup: live binds present, keeping mirrors"
+        return 0
+    fi
+    log "boot-cleanup: clearing stale mirrors"
+    rm -rf "${MIRRORDIR:?}/"* 2>/dev/null
+    rm -f "$MOUNTLIST" 2>/dev/null
+}
+
+# APEX cacerts enjeksiyonu: init ns'ine bagla, paylasim CANLI
+# yayildigi icin zygote/uygulamalar aninda gorur (kanitli).
+# nsenter YOK (gereksiz + zygote'lari huzursuz ediyor olabilir).
+inject_apex_cacerts() {
+    need=0
+    for mod in "$MODDIR"/*; do
+        [ -d "$mod" ] || continue
+        [ -f "$mod/disable" ] && continue
+        if ls "$mod"/system/etc/security/cacerts/* 2>/dev/null | grep -q .; then
+            need=1; break
+        fi
+    done
+    [ "$need" = 1 ] || log "apex: no CA module present"
+    [ -d /apex/com.android.conscrypt/cacerts ] || return 0
+    # Fast path: if zygotes see the MODULE cert, everything is
+    # fresh (avoids storms on Manager open).
+    # A stock name can NEVER be the sentinel (present in clean views).
+    STAGE=/data/adb/ksu/cacerts-stage
+    sentinel=""
+    for mod in "$MODDIR"/*; do
+        [ -d "$mod" ] || continue
+        [ -f "$mod/disable" ] && continue
+        for c in "$mod"/system/etc/security/cacerts/*.0; do
+            [ -f "$c" ] && { sentinel=${c##*/}; break 2; }
+        done
+    done
+    if [ -n "$sentinel" ]; then
+        fresh=1
+        for d in /proc/[0-9]*; do
+            pid=${d#/proc/}
+            case "$pid" in *[!0-9]*) continue ;; esac
+            if is_zygote_ns "$pid"; then
+                if ! nsenter -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
+                    fresh=0; break
+                fi
+            fi
+        done
+        if [ "$fresh" = 1 ]; then
+            log "apex fresh, skipping"
+            return 0
+        fi
+    fi
+    log "apex cacerts inject"
+    # Bind kaynagi hedef iskeletten cozulur; ayna baska ns'te yoktur.
+    # O yuzden GERCEK bir staging dizini kullan (modülün tmpdir yöntemi).
+    STAGE=/data/adb/ksu/cacerts-stage
+    mkdir -p "$STAGE"
+    # staging: mevcut gorunumdeki dosyalari kopyala (ayna icerigi dahil)
+    for c in /system/etc/security/cacerts/*.0; do
+        [ -f "$c" ] || continue
+        b=${c##*/}
+        if [ ! -f "$STAGE/$b" ] || ! cmp -s "$c" "$STAGE/$b"; then
+            cp -f "$c" "$STAGE/$b" 2>/dev/null
+        fi
+    done
+    chmod 755 "$STAGE" 2>/dev/null
+    chmod 644 "$STAGE"/*.0 2>/dev/null
+    # bayat temizligi HER ZAMAN (need kontrolunden once): kaynakta
+    # olmayan isim staging'de kalmasin. Yoksa kaldirilan modulun
+    # sertifikasi bir sonraki inject'te dirilir (hayalet CA).
+    for s in "$STAGE"/*.0; do
+        [ -f "$s" ] || continue
+        [ -f "/system/etc/security/cacerts/${s##*/}" ] || rm -f "$s"
+    done
+    if [ "$need" != 1 ]; then
+        # CA modulu yok: apex baglarini her iskelekte sok (bayat
+        # gorunum kalmasin), staging daginikligini birakma.
+        log "apex: no CA modules, peeling"
+        peel_mount /apex/com.android.conscrypt/cacerts
+        return 0
+    fi
+    mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null \
+        && log "apex-bound in init"
+    # zygote iskeleleri + calisan uygulamalar (modülün APP_PIDS döngüsü)
+    # pgrep piyango oldugu icin /proc taramasi kullan.
+    ZPIDS=""
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        case "$pid" in *[!0-9]*) continue ;; esac
+        if is_zygote_ns "$pid"; then
+            ZPIDS="$ZPIDS $pid"
+        fi
+    done
+    nsenter -m -t 1 -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
+    APP_PIDS=$(ps -A -o PID,PPID 2>/dev/null | awk -v z="$ZPIDS" 'BEGIN{n=split(z,a)} NR>1{for(i in a) if($2==a[i]) print $1}')
+    n=0
+    for pid in $ZPIDS $APP_PIDS; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        [ -d "/proc/$pid" ] || continue
+        if nsenter -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null; then
+            n=$((n+1))
+        fi
+    done
+    log "apex-bound in $n namespaces"
+    # dogrulama: zygote'lar gercekten goruyor mu? (dogum/olum yarisi
+    # enjeksiyonu iskalayabilir). bag ya hep vardir ya hic: tek
+    # nobetci dosya yeterli. eksik varsa bir tur daha dene.
+    miss=0
+    sentinel=""
+    for f in "$STAGE"/*.0; do
+        [ -f "$f" ] && { sentinel=${f##*/}; break; }
+    done
+    if [ -n "$sentinel" ]; then
+        for pid in $ZPIDS; do
+            case "$pid" in *[!0-9]*|"") continue ;; esac
+            [ -d "/proc/$pid" ] || continue
+            if ! nsenter -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
+                miss=$((miss+1))
+                nsenter -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
+            fi
+        done
+    fi
+    [ "$miss" = 0 ] && log "apex verified in zygotes" || log "apex retry for $miss zygotes"
+}
+
+relabel_tree() {
+    # restorecon -R skips bind-mount roots, so relabel every entry inside
+    # explicitly (never follow symlinks to avoid changing unrelated targets).
+    [ -d "$1" ] || return 0
+    find "$1" -mindepth 1 ! -type l -exec restorecon {} + >/dev/null 2>&1
+    restorecon "$1" >/dev/null 2>&1
+}
+
+each_module() {
+    # $1 = stage (post-fs-data.sh / service.sh / mounts) [$2 = modid filtresi]
+    # install akisi mount-one ile tek modul calistirir (upstream semantik:
+    # post-fs-data sadece boot'ta + kurulan module hemen uygulanir).
+    for mod in "$MODDIR"/*; do
+        [ -d "$mod" ] || continue
+        [ -f "$mod/disable" ] && continue
+        if [ -n "$2" ] && [ "$(basename "$mod")" != "$2" ]; then continue; fi
+        case "$1" in
+            mounts)
+                [ -f "$mod/skip_mount" ] && continue
+                [ -d "$mod/system" ] || continue
+                modid=$(basename "$mod")
+                # 1. asama: hedefi MEVCUT dosyalar -> file-bind
+                ( cd "$mod/system" 2>/dev/null || exit 0
+                  find . -type f 2>/dev/null | while read -r f; do
+                      rel=${f#./}
+                      dst=$(sys_dst "$rel")
+                      [ -e "$dst" ] || continue
+                      if is_mounted "$dst"; then
+                          restorecon "$dst" >/dev/null 2>&1
+                          continue
+                      fi
+                      dobind "$mod/system/$rel" "$dst" "$modid" \
+                          && restorecon "$dst" >/dev/null 2>&1
+                  done )
+                # 2. asama: hedefi OLMAYAN dosyalar -> dizin-ayna + dir-bind
+                # (ayni hedef dizindeki yeni dosyalari grupla)
+                ( cd "$mod/system" 2>/dev/null || exit 0
+                  find . -type f 2>/dev/null | while read -r f; do
+                      rel=${f#./}
+                      dst=$(sys_dst "$rel")
+                      [ -e "$dst" ] && continue
+                      dstdir=$(dirname "$dst")
+                      [ -d "$dstdir" ] || continue
+                      mdir="$MIRRORDIR/$modid$dstdir"
+                      if [ ! -e "$mdir/.mrun" ]; then
+                          mkdir -p "$mdir" || continue
+                          # -a: alt dizinleri, symlinkleri ve dosya modlarini koru
+                          # (vendor/bin calistirilabilirleri 644'e dusmemeli;
+                          # vendor/etc alt dizinleri eksik kalmamali).
+                          cp -a "$dstdir"/. "$mdir"/ 2>/dev/null
+                          dmode=$(stat -c %a "$dstdir" 2>/dev/null)
+                          [ -n "$dmode" ] && chmod "$dmode" "$mdir" 2>/dev/null
+                          touch "$mdir/.mrun"
+                          dobind "$mdir" "$dstdir" "$modid" || continue
+                          relabel_tree "$dstdir"
+                      fi
+                      # reboot sonrasi: ayna durur, bind gider -> tekrar bagla
+                      if ! grep -q " $dstdir " /proc/mounts 2>/dev/null; then
+                          dobind "$mdir" "$dstdir" "$modid" || continue
+                          relabel_tree "$dstdir"
+                      fi
+                      cp -a "$mod/system/$rel" "$mdir/" 2>/dev/null \
+                          && { restorecon "$dst" >/dev/null 2>&1; log "mirror-add $rel"; } \
+                          || log "mirror-add FAIL $rel"
+                  done )
+                ;;
+            *)
+                [ -x "$mod/$1" ] || [ -f "$mod/$1" ] || continue
+                log "exec $mod/$1"
+                sh "$mod/$1" >/dev/null 2>&1 &
+                ;;
+        esac
+    done
+}
+
+do_install() {
+    # $1 = zip: Magisk-protokol kurulum (customize.sh / install.sh destegi)
+    zip="$1"
+    [ -f "$zip" ] || abort "! Zip not found: $zip"
+    ensure_path_su
+    TMPDIR=/data/local/tmp/mrun-inst-$$
+    rm -rf "$TMPDIR"; mkdir -p "$TMPDIR" || abort "! No tmp space"
+    # LMK bicer diye unzip retry (kucuk islerde bile olum gozlemlendi)
+    ok=0
+    for i in 1 2 3 4 5 6 7 8; do
+        if unzip -o -q "$zip" module.prop -d "$TMPDIR" 2>/dev/null && [ -f "$TMPDIR/module.prop" ]; then ok=1; break; fi
+        sleep 1
+    done
+    [ "$ok" = 1 ] || { rm -rf "$TMPDIR"; abort "! Unable to extract zip file!"; }
+    id=$(grep_prop id "$TMPDIR/module.prop")
+    name=$(grep_prop name "$TMPDIR/module.prop")
+    [ -n "$id" ] || { rm -rf "$TMPDIR"; abort "! No id in module.prop!"; }
+    case "$id" in [a-zA-Z][a-zA-Z0-9._-]*) ;; *) rm -rf "$TMPDIR"; abort "! Invalid module id: $id" ;; esac
+    ui_print "- Installing $name ($id)"
+    MODPATH="$MODDIR/$id"
+    rm -rf "$MODPATH"; mkdir -p "$MODPATH" || { rm -rf "$TMPDIR"; abort "! Cannot create module dir"; }
+    ABORT_RM="$MODPATH"; export ABORT_RM
+    # MMT Extended, KSU=true iken canli mount tablosuna /mnt/mirror kurar.
+    # Bu portta guvenli degil: MMT'yi Magisk uyumlu kiplte (KSU=false,
+    # symlink mirror) calistiriyoruz; mount_mirrors hic cagrilmaz.
+    is_mmt=0
+    if unzip -o -q "$zip" common/functions.sh -d "$TMPDIR/mmtcheck" 2>/dev/null \
+        && grep -q 'mount_mirrors' "$TMPDIR/mmtcheck/common/functions.sh" 2>/dev/null; then
+        is_mmt=1
+    fi
+    if unzip -l "$zip" 2>/dev/null | grep -q "customize.sh"; then
+        # modern akis
+        if unzip -o -q "$zip" customize.sh -d "$MODPATH" 2>/dev/null && grep -q '^SKIPUNZIP=1$' "$MODPATH/customize.sh" 2>/dev/null; then
+            ui_print "- SKIPUNZIP: customize.sh only"
+        else
+            ui_print "- Extracting module files"
+            ok=0
+            for i in 1 2 3 4 5 6 7 8; do
+                unzip -o -q "$zip" -x 'META-INF/*' -d "$MODPATH" 2>/dev/null && { ok=1; break; }
+                sleep 1
+            done
+            [ "$ok" = 1 ] || { rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""; abort "! Extract failed (LMK?)"; }
+            set_perm_recursive "$MODPATH" 0 0 0755 0644
+        fi
+        ksufact=true
+        [ "$is_mmt" = 1 ] && ksufact=false
+        ui_print "- Running customize.sh"
+        run_installer_process customize "$id" "$MODPATH" "$TMPDIR" "$zip" "$ksufact"
+        rc=$?
+        rm -rf "$TMPDIR"
+        if [ "$rc" -ne 0 ]; then
+            rm -rf "$MODPATH"
+            ABORT_RM=""
+            abort "! customize.sh failed"
+        fi
+        rm -f "$MODPATH/customize.sh"
+    else
+        # legacy akis: install.sh + callbacks
+        unzip -o -q "$zip" module.prop install.sh uninstall.sh -d "$TMPDIR" 2>/dev/null
+        [ -f "$TMPDIR/install.sh" ] || { rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""; abort "! No install.sh!"; }
+        installer_set_env "$id" "$MODPATH" "$TMPDIR" "$zip" true
+        prepare_install_mirror
+        SKIPMOUNT=false; PROPFILE=false; POSTFSDATA=false; LATESTARTSERVICE=false
+        print_modname() { ui_print "- $MODNAME"; }
+        on_install() { return 0; }
+        set_permissions() { return 0; }
+        MODNAME="$name"
+        . "$TMPDIR/install.sh"
+        print_modname
+        on_install
+        set_permissions
+        [ -f "$TMPDIR/uninstall.sh" ] && cp -af "$TMPDIR/uninstall.sh" "$MODPATH/uninstall.sh"
+        $SKIPMOUNT && touch "$MODPATH/skip_mount"
+        $POSTFSDATA && cp -af "$TMPDIR/post-fs-data.sh" "$MODPATH/post-fs-data.sh" 2>/dev/null
+        $LATESTARTSERVICE && cp -af "$TMPDIR/service.sh" "$MODPATH/service.sh" 2>/dev/null
+        cp -af "$TMPDIR/module.prop" "$MODPATH/module.prop"
+        # legacy dosya agaci: system/ dahil her seyi acar
+        unzip -o -q "$zip" -x 'META-INF/*' 'module.prop' 'install.sh' 'uninstall.sh' -d "$MODPATH" 2>/dev/null
+        set_perm_recursive "$MODPATH" 0 0 0755 0644
+        rm -rf "$TMPDIR"
+    fi
+    ui_print "- Done"
+    ABORT_RM=""; export ABORT_RM
+    # yeni modul hemen uygulansin (sadece bu modul)
+    sh "$0" mount-one "$id"
+}
+
+# NOT: ensure_init_ns exec'lediyse buraya donulmez (exec replace).
+# Aksi halde zaten init ns'indeyiz, dogrudan devam.
+
+ensure_init_ns() {
+    [ -n "$NSENTERED" ] && return 0
+    if [ "$(readlink /proc/self/ns/mnt 2>/dev/null)" != "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
+        log "entering init mountns"
+        # sh ile cagir: shebang exec (/data) DEFEX'e takilir, sh okumak guvenli
+        NSENTERED=1 exec /system/bin/toybox nsenter -m -t 1 /system/bin/sh "$0" "$@"
+    fi
+}
+case "$1" in
+    mounts|services|unmount|unmount-one|mount-one|boot|install|install-dir)
+        ensure_init_ns "$@"
+        ;;
+esac
+
+case "$1" in
+    __install_customize)
+        # Sadece run_installer_process tarafindan cagrilir; izole mount ns
+        # icinde customize.sh'i ayni shell'de source eder (fonksiyonlar ve
+        # env degiskenleri gorunur olur).
+        [ $# -ge 6 ] || { echo "! bad installer invocation"; exit 1; }
+        installer_set_env "$2" "$3" "$4" "$5" "$6"
+        prepare_install_mirror
+        if [ "$MRUN_INSTALL_NS" = "1" ]; then
+            for _bb in /system_ext/bin/busybox /data/adb/ksu/bin/busybox; do
+                if [ -x "$_bb" ]; then
+                    "$_bb" mount --make-rprivate / 2>/dev/null && break
+                fi
+            done
+        fi
+        . "$MODPATH/customize.sh"
+        exit 0
+        ;;
+    mounts)
+        log "stage mounts"
+        MRUNT0=$(date +%s)
+        # Idempotency: onceki calismanin tmpfs/bind artiklarini once
+        # sok (modul script'leri her kostugunda katman yigar).
+        # SIRA: once mount'lar (taban), sonra post-fs-data (modul
+        # script'i uzerine yazar; örn. CA modulu tmpfs+nsenter yapar).
+        # Tersi (once script) script'in bind'larini gotururuyordu.
+        peel_mount /system/etc/security/cacerts
+        peel_mount /apex/com.android.conscrypt/cacerts
+        each_module mounts
+        wait
+        ensure_path_su
+        # adbd Load'dan once dogduysa PATH su'sunu goremez (bayat iskele);
+        # sadece eksikse init'e dirilt (adb bir an duser, geri gelir).
+        ADBD=$(pidof adbd 2>/dev/null | tr ' ' '\n' | head -1)
+        if [ -n "$ADBD" ] && [ -d "/proc/$ADBD" ] && [ -x /system_ext/bin/su ]; then
+            if ! nsenter -m -t "$ADBD" -- ls /system_ext/bin/su >/dev/null 2>&1; then
+                log "adbd ns stale, restarting adbd"
+                kill "$ADBD" 2>/dev/null
+            fi
+        fi
+        each_module post-fs-data.sh
+        wait
+        # post-fs-data bazi modullerde yeni dosya uretir (or. LightningDSP
+        # audio_effects_config.xml); bunlari da bagla.
+        each_module mounts
+        wait
+        inject_apex_cacerts
+        # dogrulama: beklenen bind'ler gercekten tuttu mu?
+        # (LMK baskisinda sessiz olumler oluyor; gorunur kil)
+        miss="$MIRRORDIR/.verify-missing"
+        rm -f "$miss"; touch "$miss"
+        for mod in "$MODDIR"/*; do
+            [ -d "$mod" ] || continue
+            [ -f "$mod/disable" ] && continue
+            [ -f "$mod/skip_mount" ] && continue
+            [ -d "$mod/system" ] || continue
+            ( cd "$mod/system" 2>/dev/null || exit 0
+              find . -type f 2>/dev/null | while read -r f; do
+                  rel=${f#./}
+                  dst=$(sys_dst "$rel")
+                  [ -e "$dst" ] || dst=$(dirname "$dst")
+                  # dosya tekil bagli degilse kapsayan dizin bagi da gecer
+                  grep -q " $dst " /proc/mounts 2>/dev/null \
+                      || grep -q " $(dirname "$dst") " /proc/mounts 2>/dev/null \
+                      || echo "$dst" >> "$miss"
+              done )
+        done
+        if [ -s "$miss" ]; then
+            log "- WARNING: mounts that did not stick (retry or reboot):"
+            cat "$miss" | head -10
+        else
+            log "- Mounts verified OK"
+        fi
+        rm -f "$miss"
+        log "mounts elapsed $(( $(date +%s) - MRUNT0 ))s"
+        ;;
+    mount-one)
+        # $2 = modid: sadece o modulun mount'lari + script'i
+        # (sira: mount once, script sonra - yazar kazanir)
+        [ -n "$2" ] || { echo "usage: $0 mount-one <id>"; exit 1; }
+        log "stage mount-one $2"
+        each_module mounts "$2"
+        wait
+        each_module post-fs-data.sh "$2"
+        wait
+        # post-fs-data sonrasi olusan yeni modul dosyalarini da bagla
+        each_module mounts "$2"
+        wait
+        inject_apex_cacerts
+        ;;
+    apex)
+        # hafif: sadece staging tazeleyip apex enjekte et
+        # (zygote restart sonrasi tazeleme icin; mirror/script'lere dokunmaz)
+        log "stage apex"
+        inject_apex_cacerts
+        ;;
+    services)
+        log "stage services"
+        SRVT0=$(date +%s)
+        each_module service.sh
+        log "services elapsed $(( $(date +%s) - SRVT0 ))s"
+        ;;
+    install)
+        [ -n "$2" ] || { echo "usage: $0 install <zip>"; exit 1; }
+        do_install "$2"
+        ;;
+    install-dir)
+        # $2 = onceden acilmis modul dizini [$3 = orijinal zip (customize ZIPFILE)]
+        [ -d "$2" ] || abort "! No such directory: $2"
+        [ -f "$2/module.prop" ] || abort "! No module.prop!"
+        stg="$2"
+        origzip="${3:-}"
+        ensure_path_su
+        id=$(grep_prop id "$stg/module.prop")
+        [ -n "$id" ] || abort "! No id in module.prop!"
+        case "$id" in [a-zA-Z][a-zA-Z0-9._-]*) ;; *) abort "! Invalid module id: $id" ;; esac
+        name=$(grep_prop name "$stg/module.prop")
+        ui_print "- Installing $name ($id)"
+        MODPATH="$MODDIR/$id"
+        rm -rf "$MODPATH"; mkdir -p "$MODPATH" || abort "! Cannot create module dir"
+        ABORT_RM="$MODPATH"; export ABORT_RM
+        cp -af "$stg"/* "$MODPATH"/ 2>/dev/null
+        cp -af "$stg"/.git* "$MODPATH"/ 2>/dev/null
+        rm -f "$MODPATH/customize.sh"
+        set_perm_recursive "$MODPATH" 0 0 0755 0644
+        TMPDIR=/data/local/tmp/mrun-inst-$$
+        rm -rf "$TMPDIR"; mkdir -p "$TMPDIR" || { rm -rf "$MODPATH"; ABORT_RM=""; abort "! No tmp space"; }
+        if [ -f "$stg/customize.sh" ]; then
+            is_mmt=0
+            for f in "$stg/common/functions.sh" "$MODPATH/common/functions.sh"; do
+                if [ -f "$f" ] && grep -q 'mount_mirrors' "$f" 2>/dev/null; then is_mmt=1; break; fi
+            done
+            if [ "$is_mmt" = 1 ] && [ ! -f "$origzip" ] && grep -q 'unzip' "$stg/customize.sh" 2>/dev/null; then
+                rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""
+                abort "! install-dir requires original zip path for customize.sh"
+            fi
+            [ -f "$origzip" ] || origzip="$stg"
+            ksufact=true
+            [ "$is_mmt" = 1 ] && ksufact=false
+            ui_print "- Running customize.sh"
+            run_installer_process customize "$id" "$MODPATH" "$TMPDIR" "$origzip" "$ksufact"
+            rc=$?
+            rm -rf "$TMPDIR"
+            if [ "$rc" -ne 0 ]; then
+                rm -rf "$MODPATH"
+                ABORT_RM=""
+                abort "! customize.sh failed"
+            fi
+            rm -f "$MODPATH/customize.sh"
+        elif [ -f "$stg/install.sh" ]; then
+            ui_print "- Running install.sh (legacy)"
+            installer_set_env "$id" "$MODPATH" "$TMPDIR" "$stg" true
+            prepare_install_mirror
+            SKIPMOUNT=false; PROPFILE=false; POSTFSDATA=false; LATESTARTSERVICE=false
+            print_modname() { ui_print "- $MODNAME"; }
+            on_install() { return 0; }
+            set_permissions() { return 0; }
+            MODNAME="$name"; MODPATH="$MODPATH"; TMPDIR="$TMPDIR"
+            . "$stg/install.sh"
+            print_modname
+            on_install
+            set_permissions
+            rm -rf "$TMPDIR"
+        else
+            rm -rf "$TMPDIR"
+        fi
+        ui_print "- Done"
+    ABORT_RM=""; export ABORT_RM
+        # yeni modul hemen uygulansin (sadece bu modul; digerlerine
+        # dokunulmaz - upstream semantik). Tum modul mount'lari
+        # sadece boot'taki mounts asamasinda calisir.
+        sh "$0" mount-one "$id"
+        ;;
+    hint)
+        # manager APK yolunu taht ipucuna yaz (paket yoksa sessiz cik)
+        P=$(cmd package path me.weishu.kernelsu 2>/dev/null | cut -d: -f2)
+        [ -n "$P" ] || exit 0
+        echo "$P" > /data/adb/ksu/.manager_apk && log "hint: $P"
+        # libadbroot.so'yu manager lib'inden senkronla (ADB Root onkosulu)
+        L=$(dirname "$P")/lib/arm64/libadbroot.so
+        if [ -f "$L" ]; then
+            mkdir -p /data/adb/ksu/lib
+            cp "$L" /data/adb/ksu/lib/libadbroot.so 2>/dev/null
+            chmod 755 /data/adb/ksu/lib/libadbroot.so 2>/dev/null
+        fi
+        ;;
+    boot)
+        # boot zinciri girisi: temizlik + mounts + services (+ PATH su)
+        log "stage boot"
+        boot_cleanup
+        ensure_path_su
+        sh "$0" mounts
+        sh "$0" services
+        ;;
+    unmount)
+        # hepsi: SADECE bizim listemizdekileri coz
+        # bagli OLMAYAN kayitlar sessizce duser (reboot artigi)
+        # basarisizlar listede kalir (retry icin)
+        # + paylasilan cacerts her iskelette sokulur (oksuz bind'ler icin)
+        peel_mount /system/etc/security/cacerts
+        peel_mount /apex/com.android.conscrypt/cacerts
+        [ -f "$MOUNTLIST" ] || { log "nothing mounted"; exit 0; }
+        tmp="$MOUNTLIST.new"
+        rm -f "$tmp"; touch "$tmp"
+        while IFS='|' read -r m _id; do
+            [ -n "$m" ] || continue
+            is_mounted "$m" || continue
+            peel_mount "$m" && log "unmounted $m" || {
+                echo "$m${_id:+|$_id}" >> "$tmp"
+                log "unmount FAILED (kept) $m"
+            }
+        done < "$MOUNTLIST"
+        mv "$tmp" "$MOUNTLIST"
+        ;;
+    unmount-one)
+        # $2 = modid: sadece o modulun bind'lerini coz
+        [ -f "$MOUNTLIST" ] || exit 0
+        tmp="$MOUNTLIST.new"
+        rm -f "$tmp"; touch "$tmp"
+        while IFS='|' read -r m mid; do
+            [ -n "$m" ] || continue
+            if [ "$mid" = "$2" ]; then
+                is_mounted "$m" || continue
+                peel_mount "$m" && log "unmounted $m" || {
+                    echo "$m|$mid" >> "$tmp"
+                    log "unmount FAILED (kept) $m"
+                }
+            else
+                echo "$m${mid:+|$mid}" >> "$tmp"
+            fi
+        done < "$MOUNTLIST"
+        mv "$tmp" "$MOUNTLIST"
+        ;;
+    enable|disable)
+        # $2 = modid
+        [ -d "$MODDIR/$2" ] || { log "not found: $2"; exit 1; }
+        if [ "$1" = "disable" ]; then touch "$MODDIR/$2/disable"; else rm -f "$MODDIR/$2/disable"; fi
+        log "$1d $2"
+        ;;
+    uninstall)
+        # $2 = modid: uninstall.sh + bind coz + sil
+        [ -d "$MODDIR/$2" ] || { log "not found: $2"; exit 1; }
+        if [ -f "$MODDIR/$2/uninstall.sh" ]; then
+            log "- Running uninstall.sh"
+            sh "$MODDIR/$2/uninstall.sh" 2>&1 | head -20
+        fi
+        # modul cacerts tasiyorsa ve baska hicbir etkin modul
+        # tasimiyorsa, paylasilan cacerts bind'lerini de sok
+        # (modul script'lerinin takipsiz bind'leri dahil)
+        had_ca=0
+        ls "$MODDIR/$2"/system/etc/security/cacerts/* 2>/dev/null | grep -q . && had_ca=1
+        # kaldirilan modulun sertifika isimleri (sonradan hayalet
+        # kontrolu icin; dizin silinmeden once alinir)
+        cafiles=""
+        if [ "$had_ca" = 1 ]; then
+            for c in "$MODDIR/$2"/system/etc/security/cacerts/*; do
+                [ -f "$c" ] && cafiles="$cafiles ${c##*/}"
+            done
+        fi
+        sh "$0" unmount-one "$2"
+        rm -rf "$MODDIR/$2" "$MIRRORDIR/$2"
+        if [ "$had_ca" = 1 ]; then
+            other_ca=0
+            for mod in "$MODDIR"/*; do
+                [ -d "$mod" ] || continue
+                [ -f "$mod/disable" ] && continue
+                ls "$mod"/system/etc/security/cacerts/* 2>/dev/null | grep -q . && { other_ca=1; break; }
+            done
+            if [ "$other_ca" = 0 ]; then
+                log "- Peeling shared cacerts binds"
+                peel_mount /system/etc/security/cacerts
+                peel_mount /apex/com.android.conscrypt/cacerts
+                # staging'i de temizle (inject'e kalmadan)
+                for b in $cafiles; do
+                    rm -f "/data/adb/ksu/cacerts-stage/$b" 2>/dev/null
+                done
+                # tmpfs inadi (uygulama acik dosya tutar): 3 tur dene
+                for try in 1 2 3; do
+                    left=0
+                    for b in $cafiles; do
+                        [ -f "/system/etc/security/cacerts/$b" ] && left=1
+                        [ -f "/apex/com.android.conscrypt/cacerts/$b" ] && left=1
+                    done
+                    [ "$left" = 0 ] && break
+                    log "- cacerts ghost persists, repeel ($try/3)"
+                    sleep 2
+                    peel_mount /system/etc/security/cacerts
+                    peel_mount /apex/com.android.conscrypt/cacerts
+                done
+                if grep -q "cacerts" /proc/mounts 2>/dev/null; then
+                    log "- WARNING: stale cacerts binds remain (close apps using them, retry uninstall)"
+                fi
+            fi
+        fi
+        log "- Uninstalled $2"
+        ;;
+    *)
+        echo "usage: $0 {mounts|apex|services|install <zip>|install-dir <dir> [zip]|unmount|unmount-one <id>|mount-one <id>|enable|disable|uninstall <id>|hint|boot}"
+        exit 1
+        ;;
+esac

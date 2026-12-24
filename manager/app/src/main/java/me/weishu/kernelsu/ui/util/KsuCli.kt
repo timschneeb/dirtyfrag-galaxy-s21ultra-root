@@ -215,37 +215,22 @@ fun flashModule(
     onStderr: (String) -> Unit
 ): FlashResult {
     val resolver = ksuApp.contentResolver
-    with(resolver.openInputStream(uri)) {
-        // o1s: cihazda calisan unzip yok (ziptool DEFEX-kurbanı).
-        // ZIP Java ile acilir, mrun install-dir ile kurulur.
-        val stageDir = File(ksuApp.cacheDir, "module_stage_${SystemClock.elapsedRealtime()}")
-        stageDir.mkdirs()
-        try {
-            java.util.zip.ZipInputStream(this).use { zin ->
-                var e = zin.nextEntry
-                while (e != null) {
-                    val out = File(stageDir, e.name)
-                    // zip-slip korumasi
-                    if (!out.canonicalPath.startsWith(stageDir.canonicalPath)) {
-                        throw SecurityException("Bad zip entry: ${e.name}")
-                    }
-                    if (e.isDirectory) {
-                        out.mkdirs()
-                    } else {
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zin.copyTo(it) }
-                    }
-                    zin.closeEntry()
-                    e = zin.nextEntry
-                }
+    // o1s: SKIPUNZIP/customize.sh modulleri gercek ZIPFILE yolu ister
+    // (unzip common/functions.sh). ZIP'i Java ile acmak yerine gecici
+    // dosyaya kopyalayip mrun'in zip kurulum akisini kullaniyoruz.
+    val stagedZip = File(ksuApp.cacheDir, "module_stage_${SystemClock.elapsedRealtime()}.zip")
+    try {
+        resolver.openInputStream(uri)?.use { input ->
+            stagedZip.outputStream().use { output ->
+                input.copyTo(output)
             }
-            val cmd = "module install-dir ${stageDir.absolutePath}"
-            val result = flashWithIO("${getKsuDaemonPath()} $cmd", onStdout, onStderr)
-            Log.i("KernelSU", "install module $uri result: $result")
-            return FlashResult(result)
-        } finally {
-            stageDir.deleteRecursively()
-        }
+        } ?: throw IllegalStateException("Cannot open module zip: $uri")
+        val cmd = "module install ${stagedZip.absolutePath}"
+        val result = flashWithIO("${getKsuDaemonPath()} $cmd", onStdout, onStderr)
+        Log.i("KernelSU", "install module $uri result: $result")
+        return FlashResult(result)
+    } finally {
+        stagedZip.delete()
     }
 }
 

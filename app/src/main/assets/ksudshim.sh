@@ -63,14 +63,13 @@ cmd_module_list() {
 
 cmd_module_install() {
     # $1 = zip ya da acilmis dizin (manager Java ile acar)
+    # mrun install/install-dir kurulum sonunda mount-one cagirir; burada
+    # tekrar mounts cagirmak bind'lari ust uste yigin haline getirir.
     if [ -d "$1" ]; then
         sh "$MRUN" install-dir "$1" "$2" || return 1
     else
         sh "$MRUN" install "$1" || return 1
     fi
-    # mount-one install-dir icinde yapilir; zip yolunda id bilinmedigi
-    # icin mounts yedek olarak kalir (ileride id parse edilebilir)
-    sh "$MRUN" mounts
 }
 
 cmd_module_toggle() {

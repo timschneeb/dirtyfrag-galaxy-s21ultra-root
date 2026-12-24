@@ -30,9 +30,9 @@ public class BootReceiver extends BroadcastReceiver implements IReporter {
             return;
         }
         Log.i(TAG, "boot: " + intent.getAction());
-        // KURAL: exploit de load da pencere acikken yapilir.
-        // Arka planda load = panic/Odin riski. Bu yuzden burada
-        // SADECE bildirim + tam-ekran activity; is activity'de olur.
+        // Boot zinciri icin SADECE bildirim + tam-ekran activity; asil is
+        // activity'de baslatilir. Calisirken foreground service ile arka
+        // planda da devam edebilir.
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dfroot:boot");
         wl.acquire(60 * 1000L);

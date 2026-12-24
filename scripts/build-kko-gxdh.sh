@@ -22,11 +22,12 @@ KSU_DIR="$REPO/kernel-ksu"
 NDK=/home/tim/Android/Sdk/ndk/29.0.14206865
 OBJCOPY="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy"
 
-# KernelSU manager signature: built from manager/ with the dfroot-manager
-# keystore (see manager/gradle.properties). Must match the APK installed
-# on the device, or the kernel-released root is refused.
-KSU_EXPECTED_SIZE=0x57a
-KSU_EXPECTED_HASH=9dc9433be550b8c9e45b4f538e3411d2b3574fcb9ebea438745e6c74248c7248
+# KernelSU manager signature: built from manager/ with the gxdh-manager
+# keystore (/home/tim/exploit/keys/gxdh-manager.jks). Must match the APK
+# installed on the device, or the kernel-released root is refused.
+KSU_MANAGER_PACKAGE="${KSU_MANAGER_PACKAGE:-com.gxdh.kernelsu}"
+KSU_EXPECTED_SIZE="${KSU_EXPECTED_SIZE:-0x35e}"
+KSU_EXPECTED_HASH="${KSU_EXPECTED_HASH:-9097533fa9dfb7992485776a783ecea7d0421b9ed82ad9d30c0bebd4a5d5b1d9}"
 
 echo "== clean module objects"
 find "$KSU_DIR" -name '*.o' -o -name '*.cmd' -o -name '*.mod' -o -name '*.mod.c' \
@@ -42,7 +43,7 @@ bash "$ROOT/gxdh-make.sh" \
   CONFIG_KSU_SAMSUNG_KDP=y CONFIG_KSU_SAMSUNG_RKP=y \
   CONFIG_KSU_SAMSUNG_DEFEX=y CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=y \
   KSU_GIT_VERSION=2601 \
-  KSU_MANAGER_PACKAGE=me.weishu.kernelsu \
+  KSU_MANAGER_PACKAGE="$KSU_MANAGER_PACKAGE" \
   KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" \
   KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" \
   KBUILD_MODPOST_WARN=1 \

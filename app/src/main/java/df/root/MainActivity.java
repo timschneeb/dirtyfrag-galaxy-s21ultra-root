@@ -1,6 +1,7 @@
 package df.root;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +26,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity implements IReporter {
 
     private static final String TAG = "dfroot";
+    public static final String EXTRA_OPEN_MANAGER = "df.root.OPEN_MANAGER";
 
     private ActivityMainBinding binding;
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -37,6 +39,25 @@ public class MainActivity extends AppCompatActivity implements IReporter {
     // degiskenlerini ve carrier page-cache'ini ezerdi).
     public static volatile boolean runActive = false;
     private PowerManager.WakeLock mBootWl;
+
+    private File traceFile() {
+        try {
+            File dir = createDeviceProtectedStorageContext().getFilesDir().getParentFile();
+            return dir == null ? null : new File(dir, "trace.log");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void resetTrace() {
+        File f = traceFile();
+        if (f == null) return;
+        synchronized (MainActivity.class) {
+            try (FileOutputStream out = new FileOutputStream(f, false)) {
+                // truncate
+            } catch (Throwable ignored) {}
+        }
+    }
 
     private void appendTrace(String msg) {
         try {
@@ -53,6 +74,38 @@ public class MainActivity extends AppCompatActivity implements IReporter {
         } catch (Throwable ignored) {}
     }
 
+    private void refreshTrace() {
+        if (binding == null) return;
+        File f = traceFile();
+        if (f == null || !f.isFile()) return;
+        String text;
+        try {
+            byte[] all;
+            synchronized (MainActivity.class) {
+                all = java.nio.file.Files.readAllBytes(f.toPath());
+            }
+            int max = 64 * 1024;
+            int start = Math.max(0, all.length - max);
+            text = new String(all, start, all.length - start, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return;
+        }
+        if (!text.equals(binding.outputView.getText().toString())) {
+            binding.outputView.setText(text);
+            binding.outputScroll.post(() -> binding.outputScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private final Runnable mTracePoll = new Runnable() {
+        @Override
+        public void run() {
+            refreshTrace();
+            if (runActive || ExploitService.isRunning()) {
+                mMain.postDelayed(this, 1000);
+            }
+        }
+    };
+
     @Override
     public void report(String msg) {
         synchronized (MainActivity.class) { appendTrace(msg); }
@@ -68,17 +121,44 @@ public class MainActivity extends AppCompatActivity implements IReporter {
         super.onResume();
         foreground = true;
         ExploitRunner.setForeground(true);
+        mMain.removeCallbacks(mTracePoll);
+        refreshTrace();
+        if (runActive || ExploitService.isRunning()) {
+            mMain.postDelayed(mTracePoll, 300);
+        }
+        if (ExploitRunner.pendingManagerLaunch) {
+            ExploitRunner.pendingManagerLaunch = false;
+            try {
+                ExploitRunner.launchManager(getApplicationContext(), this);
+            } catch (Exception e) {
+                report("manager launch FAILED: " + e + "\n");
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_OPEN_MANAGER, false)) {
+            intent.removeExtra(EXTRA_OPEN_MANAGER);
+            ExploitRunner.pendingManagerLaunch = true;
+        }
     }
 
     @Override
     protected void onPause() {
+        mMain.removeCallbacks(mTracePoll);
         foreground = false;
-        ExploitRunner.setForeground(false);
+        if (!runActive && !ExploitService.isRunning()) {
+            ExploitRunner.setForeground(false);
+        }
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        mMain.removeCallbacks(mTracePoll);
         if (mBootWl != null) {
             try { mBootWl.release(); } catch (Exception ignored) {}
             mBootWl = null;
@@ -89,6 +169,10 @@ public class MainActivity extends AppCompatActivity implements IReporter {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_MANAGER, false)) {
+            getIntent().removeExtra(EXTRA_OPEN_MANAGER);
+            ExploitRunner.pendingManagerLaunch = true;
+        }
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         setSupportActionBar(binding.toolbar);
@@ -120,8 +204,11 @@ public class MainActivity extends AppCompatActivity implements IReporter {
                 return;
             }
             runActive = true;
+            ExploitService.start(this);
+            ExploitRunner.setForeground(true);
             binding.btnRun.setEnabled(false);
             binding.btnKsu.setEnabled(false);
+            resetTrace();
             binding.outputView.setText("");
             boolean softReboot = binding.switchManualSoftReboot.isChecked();
             mExec.execute(() -> runFullChain(softReboot, false));
@@ -177,8 +264,9 @@ public class MainActivity extends AppCompatActivity implements IReporter {
                     new String[]{ android.Manifest.permission.POST_NOTIFICATIONS }, 0xB00);
         }
 
-        // Boot zinciri: bildirimden/otomatik gelen activity pencereyi acik
-        // tutar, exploit+load'u kendisi kosar. Arka planda ASLA load yok.
+        // Boot zinciri: bildirimden/otomatik gelen activity pencereyi acar,
+        // exploit+load'u kendisi kosar. On planli calisma arka planda da
+        // foreground service (ExploitService) ile devam eder.
         if (getIntent() != null && getIntent().getBooleanExtra(BootReceiver.EXTRA_AUTOBOOT, false)) {
             if (Build.VERSION.SDK_INT >= 27) {
                 setShowWhenLocked(true);
@@ -188,6 +276,7 @@ public class MainActivity extends AppCompatActivity implements IReporter {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             mBootWl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dfroot:autoboot");
             mBootWl.acquire(10 * 60 * 1000L);
+            resetTrace();
             report("=== autoboot: window open, starting ===\n");
             binding.btnRun.setEnabled(false);
             binding.btnKsu.setEnabled(false);
@@ -196,6 +285,8 @@ public class MainActivity extends AppCompatActivity implements IReporter {
                 report("=== autoboot skipped: run already active ===\n");
             } else {
                 runActive = true;
+                ExploitService.start(this);
+                ExploitRunner.setForeground(true);
                 boolean softReboot = createDeviceProtectedStorageContext()
                         .getSharedPreferences("dfroot", MODE_PRIVATE)
                         .getBoolean("auto_soft_reboot", true);
@@ -207,10 +298,12 @@ public class MainActivity extends AppCompatActivity implements IReporter {
     private void runFullChain(boolean softReboot, boolean autoboot) {
         final String tag = autoboot ? "autoboot" : "run";
         final int[] rcBox = new int[]{ -1 };
+        ExploitService.start(this);
+        ExploitRunner.setForeground(true);
         mMain.post(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         Thread exploit = new Thread(() -> {
             try {
-                rcBox[0] = ExploitRunner.run(this, this, softReboot, false);
+                rcBox[0] = ExploitRunner.run(getApplicationContext(), this, softReboot, false);
             } catch (Exception e) {
                 Log.e(TAG, "exploit exception", e);
                 report("\n" + tag + " exploit exception: " + e + "\n");
@@ -219,64 +312,44 @@ public class MainActivity extends AppCompatActivity implements IReporter {
                 mMain.post(() -> binding.btnRun.setEnabled(true));
             }
         }, "dfroot-exploit");
-        exploit.start();
-        for (int i = 0; i < 30 && !foreground; i++) {
-            try { Thread.sleep(1000); } catch (InterruptedException ie) { break; }
-        }
-        boolean ready = false;
-        for (int i = 0; i < 1200; i++) {
-            if (new java.io.File("/dev/df").exists()) { ready = true; break; }
-            try { Thread.sleep(foreground ? 1000 : 200); } catch (InterruptedException ie) { break; }
-        }
-        if (!ready) {
-            report(tag + ": exploit FAILED (no /dev/df in 1200s, rc=" + rcBox[0] + ")\n");
-            mMain.post(() -> {
-                binding.btnKsu.setEnabled(true);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                Toast.makeText(this, "DFRoot: exploit failed", Toast.LENGTH_LONG).show();
-            });
-            return;
-        }
-        // The panic guard requires the window to be foreground when
-        // loading the module; wait for it if the activity was briefly hidden.
-        for (int i = 0; i < 600 && !foreground; i++) {
-            try { Thread.sleep(200); } catch (InterruptedException ie) { break; }
-        }
-        if (!foreground) {
-            report(tag + ": window closed mid-run, LOAD ABORTED (panic guard)\n");
-            mMain.post(() -> {
-                binding.btnKsu.setEnabled(true);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
-            return;
-        }
-        try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
-        for (int i = 0; i < 600 && !foreground; i++) {
-            try { Thread.sleep(200); } catch (InterruptedException ie) { break; }
-        }
-        if (!foreground) {
-            report(tag + ": window closed during settle, LOAD ABORTED (panic guard)\n");
-            mMain.post(() -> {
-                binding.btnKsu.setEnabled(true);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
-            return;
-        }
-        report(tag + ": exploit ok, loading KernelSU (window open)\n");
         try {
-            ExploitRunner.loadKsu(this, this);
-            report(tag + ": DONE\n");
-            if (autoboot) BootReceiver.cancelBootNotification(this);
-            mMain.post(() -> Toast.makeText(this, "DFRoot: SUCCESS", Toast.LENGTH_LONG).show());
-        } catch (Exception e) {
-            report(tag + " loadKsu FAILED: " + e + "\n");
-            mMain.post(() -> Toast.makeText(this, "DFRoot: load failed", Toast.LENGTH_LONG).show());
+            exploit.start();
+            for (int i = 0; i < 30 && !foreground; i++) {
+                try { Thread.sleep(1000); } catch (InterruptedException ie) { break; }
+            }
+            boolean ready = false;
+            for (int i = 0; i < 1200; i++) {
+                if (new java.io.File("/dev/df").exists()) { ready = true; break; }
+                try { Thread.sleep(1000); } catch (InterruptedException ie) { break; }
+            }
+            if (!ready) {
+                report(tag + ": exploit FAILED (no /dev/df in 1200s, rc=" + rcBox[0] + ")\n");
+                mMain.post(() -> {
+                    binding.btnKsu.setEnabled(true);
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    Toast.makeText(this, "DFRoot: exploit failed", Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
+            report(tag + ": exploit ok, loading KernelSU (background-safe)\n");
+            try {
+                ExploitRunner.loadKsu(this, this);
+                report(tag + ": DONE\n");
+                if (autoboot) BootReceiver.cancelBootNotification(this);
+                mMain.post(() -> Toast.makeText(this, "DFRoot: SUCCESS", Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                report(tag + " loadKsu FAILED: " + e + "\n");
+                mMain.post(() -> Toast.makeText(this, "DFRoot: load failed", Toast.LENGTH_LONG).show());
+            } finally {
+                mMain.post(() -> {
+                    binding.btnRun.setEnabled(!runActive);
+                    binding.btnKsu.setEnabled(true);
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                });
+            }
         } finally {
-            mMain.post(() -> {
-                binding.btnRun.setEnabled(!runActive);
-                binding.btnKsu.setEnabled(true);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
+            ExploitService.stop(this);
         }
     }
 }

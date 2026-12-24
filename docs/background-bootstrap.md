@@ -1,0 +1,196 @@
+# Automatic KernelSU bootstrap + background exploit (2026-12-24)
+
+This document records why `com.gxdh.kernelsu` was force-closing after DFRoot
+loaded KKO, what manual steps used to be required, and the automation/background
+support added to the app. **No device changes or installs were made while
+writing this; verification on the phone is pending explicit approval.**
+
+## Why the manager crashed
+
+After DFRoot loads KKO, the KernelSU manager needs two extra pieces of state
+before libsu can create a root shell:
+
+1. The live SELinux policy batch must be applied via
+   `KSU_IOCTL_SET_SEPOLICY` (`helper/policy/pol_all.bin`, 650 commands,
+   43,384 bytes, sha256
+   `83cf6bb380fef5d8a3b470e207df0288f260ba60cc41005ab3158d43e71617cb`).
+   This is **every boot** because the policy is only changed in live kernel
+   memory.
+2. `/data/adb/ksu` must contain the KernelSU userland (`ksud`, `su`,
+   `ksudrain`, `ksuev`, `busybox`, `mrun.sh`, `ksudshim.sh`) with mode 0755
+   and the `/data/adb/ksud` symlink. This normally persists across reboots,
+   but must exist after a first install/wipe.
+
+Without the policy, `KsuCli.createRootShell()` fails inside libsu with
+`Unable to create a shell!` / `Created process is not a shell` / EPIPE, and
+`MainActivity.onCreate()` crashes at `install()`. The manual workaround was:
+
+- once: `adb shell /data/local/tmp/dfdeploy2` then `/data/local/tmp/dfchmod`;
+- every boot: `adb shell /data/local/tmp/dfpol /data/local/tmp/pol_all.bin all`;
+- force-stop and relaunch the manager.
+
+## Automatic manager bootstrap
+
+The manager now embeds both the policy and the userland binaries:
+
+- `manager/app/src/main/assets/pol_all.sepolicy`
+- `manager/app/src/main/assets/{ksud,su,ksudrain,ksuev,busybox,mrun.sh,ksudshim.sh}`
+
+`ManagerBootstrap.ensureReady()` runs synchronously at the start of
+`KernelSUApplication.onCreate()` (after user unlock, before
+`SuperUserViewModel.loadAppList()`) and defensively in
+`MainActivity.onCreate()` before `Natives.isManager`/`install()`:
+
+1. Applies the embedded policy via `Natives.setSepolicy(bytes)` with a short
+   retry loop for manager driver-fd injection (expected return `650`).
+2. Calls `Natives.deployUserland(files)`. The new JNI function in
+   `manager/app/src/main/cpp/jni.cc` and `userland.cc`:
+   - scans the manager process for the KKO-injected `[ksu_driver]` fd;
+   - forks and calls `KSU_IOCTL_GRANT_ROOT`;
+   - becomes uid/gid 0 in `u:r:init:s0` via KKO's root profile;
+   - creates `/data/adb/ksu` tree and writes the seven embedded files
+     (0755) plus the `/data/adb/ksud` symlink, mirroring `dfdeploy2`.
+3. Only then lets libsu / `SuperUserViewModel.loadAppList()` run.
+
+A per-boot marker in device-protected SharedPreferences uses
+`/proc/sys/kernel/random/boot_id` so successful policy/deploy steps are not
+repeated every process start during the same boot. Failed steps are not
+cached and retry on the next start.
+
+## Automatic DFRoot flow
+
+- `exp.c` now exposes `nativeKkoLive()` and `nativeIsDone()` (volatile
+  `g_kko_live` / `g_native_done`). `g_kko_live` is set when the native stage
+  confirms `/dev/dfr0` + `/dev/dfm0`; `g_native_done` is set only after native
+  cleanup has completed.
+- `ExploitRunner.loadKsu()` waits for KKO live, closes the native serve
+  window, waits for native cleanup, and then:
+  - if DFRoot is foreground: launches
+    `com.gxdh.kernelsu/me.weishu.kernelsu.ui.MainActivity` directly;
+  - if DFRoot is background: stores a pending launch and posts a
+    high-priority “DFRoot: KernelSU ready” notification. Tapping it reopens
+    DFRoot with `EXTRA_OPEN_MANAGER`, and `onResume` launches the manager.
+    Returning to DFRoot manually also consumes the pending launch.
+- The old `/dev/dfINIT` wait is no longer used as the readiness signal. The
+  foreground wait/abort checks in `MainActivity.runFullChain()` were removed.
+
+## Background exploit operation
+
+- New `app/src/main/java/df/root/ExploitService.java` is a foreground service
+  (`android:foregroundServiceType="specialUse"`, permission
+  `FOREGROUND_SERVICE_SPECIAL_USE`) with an ongoing low-importance
+  notification and a 60-minute partial `WakeLock` (45+ min headroom for the
+  ~8-minute KKO page-cache patch and cleanup).
+- `MainActivity` starts it from **Launch Root** / autoboot before starting the
+  exploit and stops it in `runFullChain()`'s `finally`.
+- `MainActivity.onPause()` no longer calls `ExploitRunner.setForeground(false)`
+  while `runActive` or `ExploitService.isRunning()`, so native
+  `patch_file_cbc` does not pause its writes when the app is switched away.
+- The `/dev/df` wait always sleeps 1 second per iteration (no longer shrinks
+  to 200 ms when backgrounded, which had reduced the timeout from 1200 s to
+  240 s).
+- Completion notification: `ExploitService.notifyReady()` posts a
+  high-priority notification with an explicit PendingIntent back to DFRoot;
+  tapping it opens DFRoot and the manager.
+
+This directly addresses the earlier foreground limitation noted in
+`docs/gxdh-findings.md`: without a foreground service, backgrounding made the
+app UID cached and Samsung's cgroup egress BPF dropped UDP splice writes.
+The foreground service keeps the process out of the cached state and the wake
+lock keeps the CPU running. Keep the phone powered, keep notification
+permission granted, and do not force-stop/swipe DFRoot or start overlapping
+runs.
+
+## Build artifacts produced locally (2026-12-24)
+
+- DFRoot: `app/build/outputs/apk/release/dirtyfrag.apk` and `./dirtyfrag.apk`
+  (15,440,592 bytes), certificate SHA-256
+  `3fa44f89df88f23d6f4fd8dc960ab5274fe9e6584a1506617b447c9a0ad79062`
+  (matches installed `df.root`, so `adb install -r` is signature-compatible).
+  Manifest includes `df.root.ExploitService` with special-use FGS type and
+  both FGS permissions.
+- Manager:
+  `manager/app/build/outputs/apk/release/KernelSU_o1s-HZC2-v3-6-g7ca27f8_32601-release.apk`
+  (~6.9 MB), certificate SHA-256
+  `9097533fa9dfb7992485776a783ecea7d0421b9ed82ad9d30c0bebd4a5d5b1d9`
+  (matches installed `com.gxdh.kernelsu` and KKO expected signer).
+  Verified embedded assets include `assets/pol_all.sepolicy` and all seven
+  userland binaries.
+
+Build commands:
+
+```sh
+cd /home/tim/exploit/dfroot-gxdh
+./build.sh
+cd manager
+KSU_MANAGER_VERSION_CODE=32601 ./gradlew :app:assembleRelease \
+  -PKEYSTORE_FILE=/home/tim/exploit/keys/gxdh-manager.jks \
+  -PKEYSTORE_PASSWORD=gxdh123456 -PKEY_ALIAS=gxdh -PKEY_PASSWORD=gxdh123456
+```
+
+## On-device test incident and fixes (2026-12-24 21:22-21:28)
+
+First on-device test after installing both APKs:
+
+- Manager bootstrap **worked**: once the user opened `com.gxdh.kernelsu`,
+  logcat showed `KsuDFRoot: policy applied: ret=650 commands` and
+  `KsuDFRoot: userland deployed to /data/adb/ksu`. KKO was already live from
+  an earlier run in the same boot.
+- DFRoot background run **failed at ~5 min**:
+  - `ExploitRunner.loadKsu()` waited only 1800×100 ms = **180 s** for
+    `nativeKkoLive()`. The throttled 510,592-byte KKO page-cache patch was
+    still progressing (`327680/510592` at 21:28:01) and needs roughly
+    **8 minutes**.
+  - At 21:26:00 the 180 s wait expired; `loadKsu` closed the window, waited
+    another 120 s for cleanup, then threw `KKO not loaded` at 21:28:01.330.
+  - `runFullChain`'s `finally` then stopped `ExploitService` while
+    `patch_kko()` was still writing. With the FGS gone, the app UID became
+    cached and Samsung's cgroup egress BPF started truncating loopback UDP
+    `splice()` writes (`splice pipe->udp: 40 expected 56`, `errno=88`),
+    so the remaining KKO patch failed.
+  - The user still had working KernelSU because KKO was already loaded from
+    before this run (same boot ID `fd8f1401-e5eb-481a-be55-b7b76a4d9a95`,
+    uptime ~2.4 days). Re-running the exploit in the same boot unnecessarily
+    re-patches KKO; do a real reboot for a clean fresh-boot test.
+
+Also diagnosed the **blank log after re-entering**:
+
+- Android destroyed and recreated `df.root.MainActivity` while it was in the
+  background. The running exploit thread held the old Activity instance and
+  kept calling `report()` on its old `binding`; the new Activity's
+  `outputView` was never populated. Short backgrounding kept the same
+  instance, so the log survived.
+
+Fixes applied (DFRoot rebuilt at 21:32, 15,441,732 bytes, same cert):
+
+- `ExploitRunner.loadKsu()` now waits up to **1800 s** for
+  `nativeKkoLive()`, stops waiting immediately if `nativeIsDone()` reports a
+  terminal native failure, and only then calls `nativeCloseWindow()`.
+  It no longer uses the unreadable `/sys/module/kernelsu` / `/proc/modules`
+  fallback from an app UID.
+- `ExploitService` wake lock extended from 30 to **60 minutes** so the
+  foreground service outlives the 8-minute KKO patch and cleanup.
+- `MainActivity` mirrors `trace.log`:
+  - `onResume` refreshes the log view from device-protected
+    `/data/user_de/0/df.root/trace.log` and polls it every second while
+    `runActive` or `ExploitService.isRunning()`.
+  - `report()` still writes every line to `trace.log`, so recreated
+    activities show continuing progress; `onCreate`/`onResume` restores it.
+  - Starting a new run truncates `trace.log` (`resetTrace()`) and clears the
+    output view.
+- Do not stop the foreground service while `nativeRunAll` is still patching;
+  a clean fresh-boot run needs ~8-10 minutes before KKO is live and cleanup
+  completes.
+
+## Pending on-device verification (requires approval)
+
+1. `adb -s 192.168.178.58:5555 install -r dirtyfrag.apk` and install the
+   rebuilt manager APK.
+2. Launch DFRoot, grant notification permission, run **Launch Root**, switch
+   to another app while it runs, and wait for the “DFRoot: KernelSU ready”
+   notification.
+3. Confirm `/proc/modules` contains `kernelsu`, DFRoot output shows native
+   cleanup complete, and the manager opens without `Unable to create a shell`.
+4. Confirm manager Superuser/Modules work and a root shell gives uid 0, and
+   test a fresh-boot run (KKO absent, `/data/adb/ksu` perhaps present or
+   removed) to verify self-bootstrap.

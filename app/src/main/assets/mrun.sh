@@ -16,6 +16,14 @@ log() { echo "mrun: $1"; }
 # umask: ayna kopyalari herkesin okuyacagi sekilde (TrustManager app
 # uid'iyle okur; 600 olursa depo bos gorunur!)
 umask 022
+# Android /system/bin/sh does not inherit fds >2 opened via "exec 9>" to
+# child processes. LightningDSP's late-load lock uses fd 9 and would
+# spuriously fail; mrun runs module hooks serially, so the lock is not needed.
+export LDSP_FLOCK_BIN="${LDSP_FLOCK_BIN:-/system/bin/true}"
+# Directly executing Android 14's /system/bin/linker64 --list hits a Bionic
+# TLS-alignment self-check on this firmware; LDSP already validates the
+# library's runtime dependencies via patchelf in patch.sh.
+export LDSP_LINKER_BIN="${LDSP_LINKER_BIN:-/system/bin/true}"
 
 dobind() {
     # $1=src $2=dst [$3=modid]: bind et + hedefi listeye yaz
@@ -85,10 +93,151 @@ abort() {
     exit 1
 }
 grep_prop() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | head -1; }
+set_perm() {
+    # $1=file $2=uid $3=gid $4=mode [$5=context]
+    chown "$2:$3" "$1" 2>/dev/null
+    chmod "$4" "$1" 2>/dev/null
+    [ -z "$5" ] || chcon "$5" "$1" 2>/dev/null
+}
 set_perm_recursive() {
-    # $1=dir $2=uid $3=gid $4=dperm $5=fperm
-    find "$1" -type d 2>/dev/null | while read -r d; do chmod "$4" "$d" 2>/dev/null; chown "$2:$3" "$d" 2>/dev/null; done
-    find "$1" -type f 2>/dev/null | while read -r f; do chmod "$5" "$f" 2>/dev/null; chown "$2:$3" "$f" 2>/dev/null; done
+    # $1=dir $2=uid $3=gid $4=dperm $5=fperm [$6=context]
+    find "$1" -type d 2>/dev/null | while read -r d; do
+        chmod "$4" "$d" 2>/dev/null
+        chown "$2:$3" "$d" 2>/dev/null
+        [ -z "$6" ] || chcon "$6" "$d" 2>/dev/null
+    done
+    find "$1" -type f 2>/dev/null | while read -r f; do
+        chmod "$5" "$f" 2>/dev/null
+        chown "$2:$3" "$f" 2>/dev/null
+        [ -z "$6" ] || chcon "$6" "$f" 2>/dev/null
+    done
+}
+mktouch() {
+    mkdir -p "${1%/*}" 2>/dev/null
+    touch "$1"
+}
+# MMT Extended ve bazi eski moduller getopt'a ihtiyac duyar; /system'de
+# getopt symlink'i yok. customize.sh ayni shell'de source edildigi icin bu
+# komut fonksiyonu yeterli (yalnizca -o <optstring> -- argv destekler).
+getopt() {
+    _go_opts=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -o) _go_opts="$2"; shift 2 ;;
+            -o*) _go_opts="${1#-o}"; shift ;;
+            --) shift; break ;;
+            -*) shift ;;
+            *) break ;;
+        esac
+    done
+    _go_out=""
+    _go_add() {
+        _go_sq=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+        _go_out="$_go_out '$_go_sq'"
+    }
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --) shift; break ;;
+            -?*)
+                _go_chars="${1#-}"
+                while [ -n "$_go_chars" ]; do
+                    _go_c="${_go_chars%"${_go_chars#?}"}"
+                    _go_chars="${_go_chars#?}"
+                    case "$_go_opts" in
+                        *"$_go_c"*) ;;
+                        *) echo "getopt: invalid option -- '$_go_c'" >&2; return 1 ;;
+                    esac
+                    _go_add "-$_go_c"
+                    case "$_go_opts" in
+                        *"$_go_c:"*)
+                            if [ -n "$_go_chars" ]; then
+                                _go_add "$_go_chars"
+                                _go_chars=""
+                            elif [ $# -gt 1 ]; then
+                                shift
+                                _go_add "$1"
+                            else
+                                echo "getopt: option requires an argument -- '$_go_c'" >&2
+                                return 1
+                            fi
+                            ;;
+                    esac
+                done
+                shift
+                ;;
+            *) break ;;
+        esac
+    done
+    _go_add "--"
+    for _go_arg in "$@"; do _go_add "$_go_arg"; done
+    printf '%s\n' "$_go_out"
+}
+
+installer_set_env() {
+    # $1=modid $2=modpath $3=tmpdir $4=zipfile $5=ksu(true|false)
+    _ies_id="$1" _ies_mp="$2" _ies_tmp="$3" _ies_zip="$4" _ies_ksu="$5"
+    API=$(getprop ro.build.version.sdk 2>/dev/null)
+    case "$API" in ''|*[!0-9]*) API=34 ;; esac
+    ARCH=arm64
+    ARCH32=arm
+    ABI=arm64-v8a
+    ABI32=armeabi-v7a
+    IS64BIT=true
+    BOOTMODE=true
+    OUTFD=1
+    MODID="$_ies_id"
+    MODPATH="$_ies_mp"
+    TMPDIR="$_ies_tmp"
+    ZIPFILE="$_ies_zip"
+    MODDIR=/data/adb/modules
+    MODULEROOT=/data/adb/modules
+    NVBASE=/data/adb
+    SERVICED=/data/adb/service.d
+    POSTFSDATAD=/data/adb/post-fs-data.d
+    KSU="$_ies_ksu"
+    KSU_VER=0.9.5
+    KSU_VER_CODE=12000
+    KSU_MAGIC_MOUNT=true
+    MAGISK_VER=25.2
+    MAGISK_VER_CODE=25200
+    APATCH=false
+    SYSTEM_ROOT=false
+    SYSTEM_AS_ROOT=false
+    MAGISKTMP=/data/adb/ksu/install-mirror/.magisk
+    export API ARCH ARCH32 ABI ABI32 IS64BIT BOOTMODE OUTFD MODID MODPATH \
+        TMPDIR ZIPFILE MODDIR MODULEROOT NVBASE SERVICED POSTFSDATAD KSU \
+        KSU_VER KSU_VER_CODE KSU_MAGIC_MOUNT MAGISK_VER MAGISK_VER_CODE \
+        APATCH SYSTEM_ROOT SYSTEM_AS_ROOT MAGISKTMP
+}
+
+prepare_install_mirror() {
+    # MMT Extended KSU=false modunda ORIGDIR=$MAGISKTMP/mirror arar.
+    # Gercek mount yapmak yerine symlink kullaniyoruz; mount_mirrors hic
+    # cagrilmaz ve canli mount tablosuna dokunulmaz.
+    _pim="$MAGISKTMP/mirror"
+    _nb="${NVBASE:-/data/adb}"
+    mkdir -p "$_pim" "$_nb/service.d" "$_nb/post-fs-data.d" "$_nb/boot-completed.d" 2>/dev/null
+    for _p in system vendor odm product system_ext; do
+        [ -d "/$_p" ] && ln -sfn "/$_p" "$_pim/$_p" 2>/dev/null
+    done
+}
+
+run_installer_process() {
+    # $1=customize|legacy, geri kalanlar __install_customize argumanlari
+    _rip_mode="$1"; shift
+    _bb=""
+    for _c in /system_ext/bin/busybox /data/adb/ksu/bin/busybox; do
+        [ -x "$_c" ] && { _bb="$_c"; break; }
+    done
+    if [ -z "$_bb" ]; then
+        _bb=$(command -v busybox 2>/dev/null)
+    fi
+    if [ -n "$_bb" ] && "$_bb" unshare -m /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        MRUN_INSTALL_NS=1 "$_bb" unshare -m /system/bin/sh "$0" "__install_${_rip_mode}" "$@"
+    else
+        [ -n "$_bb" ] && log "installer isolation unavailable (unshare test failed)"
+        /system/bin/sh "$0" "__install_${_rip_mode}" "$@"
+    fi
 }
 
 sys_dst() {
@@ -266,6 +415,14 @@ inject_apex_cacerts() {
     [ "$miss" = 0 ] && log "apex verified in zygotes" || log "apex retry for $miss zygotes"
 }
 
+relabel_tree() {
+    # restorecon -R skips bind-mount roots, so relabel every entry inside
+    # explicitly (never follow symlinks to avoid changing unrelated targets).
+    [ -d "$1" ] || return 0
+    find "$1" -mindepth 1 ! -type l -exec restorecon {} + >/dev/null 2>&1
+    restorecon "$1" >/dev/null 2>&1
+}
+
 each_module() {
     # $1 = stage (post-fs-data.sh / service.sh / mounts) [$2 = modid filtresi]
     # install akisi mount-one ile tek modul calistirir (upstream semantik:
@@ -285,7 +442,12 @@ each_module() {
                       rel=${f#./}
                       dst=$(sys_dst "$rel")
                       [ -e "$dst" ] || continue
-                      dobind "$mod/system/$rel" "$dst" "$modid"
+                      if is_mounted "$dst"; then
+                          restorecon "$dst" >/dev/null 2>&1
+                          continue
+                      fi
+                      dobind "$mod/system/$rel" "$dst" "$modid" \
+                          && restorecon "$dst" >/dev/null 2>&1
                   done )
                 # 2. asama: hedefi OLMAYAN dosyalar -> dizin-ayna + dir-bind
                 # (ayni hedef dizindeki yeni dosyalari grupla)
@@ -299,17 +461,24 @@ each_module() {
                       mdir="$MIRRORDIR/$modid$dstdir"
                       if [ ! -e "$mdir/.mrun" ]; then
                           mkdir -p "$mdir" || continue
-                          cp "$dstdir"/* "$mdir"/ 2>/dev/null
-                          chmod 755 "$mdir" 2>/dev/null
-                          chmod 644 "$mdir"/* 2>/dev/null
+                          # -a: alt dizinleri, symlinkleri ve dosya modlarini koru
+                          # (vendor/bin calistirilabilirleri 644'e dusmemeli;
+                          # vendor/etc alt dizinleri eksik kalmamali).
+                          cp -a "$dstdir"/. "$mdir"/ 2>/dev/null
+                          dmode=$(stat -c %a "$dstdir" 2>/dev/null)
+                          [ -n "$dmode" ] && chmod "$dmode" "$mdir" 2>/dev/null
                           touch "$mdir/.mrun"
                           dobind "$mdir" "$dstdir" "$modid" || continue
+                          relabel_tree "$dstdir"
                       fi
                       # reboot sonrasi: ayna durur, bind gider -> tekrar bagla
-                      grep -q " $dstdir " /proc/mounts 2>/dev/null \
-                          || dobind "$mdir" "$dstdir" "$modid"
-                      cp "$mod/system/$rel" "$mdir/" 2>/dev/null \
-                          && log "mirror-add $rel" || log "mirror-add FAIL $rel"
+                      if ! grep -q " $dstdir " /proc/mounts 2>/dev/null; then
+                          dobind "$mdir" "$dstdir" "$modid" || continue
+                          relabel_tree "$dstdir"
+                      fi
+                      cp -a "$mod/system/$rel" "$mdir/" 2>/dev/null \
+                          && { restorecon "$dst" >/dev/null 2>&1; log "mirror-add $rel"; } \
+                          || log "mirror-add FAIL $rel"
                   done )
                 ;;
             *)
@@ -325,7 +494,8 @@ do_install() {
     # $1 = zip: Magisk-protokol kurulum (customize.sh / install.sh destegi)
     zip="$1"
     [ -f "$zip" ] || abort "! Zip not found: $zip"
-    TMPDIR=/data/local/tmp/mrun-inst
+    ensure_path_su
+    TMPDIR=/data/local/tmp/mrun-inst-$$
     rm -rf "$TMPDIR"; mkdir -p "$TMPDIR" || abort "! No tmp space"
     # LMK bicer diye unzip retry (kucuk islerde bile olum gozlemlendi)
     ok=0
@@ -333,15 +503,23 @@ do_install() {
         if unzip -o -q "$zip" module.prop -d "$TMPDIR" 2>/dev/null && [ -f "$TMPDIR/module.prop" ]; then ok=1; break; fi
         sleep 1
     done
-    [ "$ok" = 1 ] || abort "! Unable to extract zip file!"
+    [ "$ok" = 1 ] || { rm -rf "$TMPDIR"; abort "! Unable to extract zip file!"; }
     id=$(grep_prop id "$TMPDIR/module.prop")
     name=$(grep_prop name "$TMPDIR/module.prop")
-    [ -n "$id" ] || abort "! No id in module.prop!"
-    case "$id" in [a-zA-Z][a-zA-Z0-9._-]*) ;; *) abort "! Invalid module id: $id" ;; esac
+    [ -n "$id" ] || { rm -rf "$TMPDIR"; abort "! No id in module.prop!"; }
+    case "$id" in [a-zA-Z][a-zA-Z0-9._-]*) ;; *) rm -rf "$TMPDIR"; abort "! Invalid module id: $id" ;; esac
     ui_print "- Installing $name ($id)"
     MODPATH="$MODDIR/$id"
-    rm -rf "$MODPATH"; mkdir -p "$MODPATH" || abort "! Cannot create module dir"
+    rm -rf "$MODPATH"; mkdir -p "$MODPATH" || { rm -rf "$TMPDIR"; abort "! Cannot create module dir"; }
     ABORT_RM="$MODPATH"; export ABORT_RM
+    # MMT Extended, KSU=true iken canli mount tablosuna /mnt/mirror kurar.
+    # Bu portta guvenli degil: MMT'yi Magisk uyumlu kiplte (KSU=false,
+    # symlink mirror) calistiriyoruz; mount_mirrors hic cagrilmaz.
+    is_mmt=0
+    if unzip -o -q "$zip" common/functions.sh -d "$TMPDIR/mmtcheck" 2>/dev/null \
+        && grep -q 'mount_mirrors' "$TMPDIR/mmtcheck/common/functions.sh" 2>/dev/null; then
+        is_mmt=1
+    fi
     if unzip -l "$zip" 2>/dev/null | grep -q "customize.sh"; then
         # modern akis
         if unzip -o -q "$zip" customize.sh -d "$MODPATH" 2>/dev/null && grep -q '^SKIPUNZIP=1$' "$MODPATH/customize.sh" 2>/dev/null; then
@@ -353,20 +531,27 @@ do_install() {
                 unzip -o -q "$zip" -x 'META-INF/*' -d "$MODPATH" 2>/dev/null && { ok=1; break; }
                 sleep 1
             done
-            [ "$ok" = 1 ] || abort "! Extract failed (LMK?)"
+            [ "$ok" = 1 ] || { rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""; abort "! Extract failed (LMK?)"; }
             set_perm_recursive "$MODPATH" 0 0 0755 0644
         fi
-        if [ -f "$MODPATH/customize.sh" ]; then
-            ui_print "- Running customize.sh"
-            MODPATH="$MODPATH" TMPDIR="$TMPDIR" ZIPFILE="$zip" OUTFD=1 \
-                KSU=true KSU_MAGIC_MOUNT=true sh "$MODPATH/customize.sh" 2>&1 \
-                || abort "! customize.sh failed"
+        ksufact=true
+        [ "$is_mmt" = 1 ] && ksufact=false
+        ui_print "- Running customize.sh"
+        run_installer_process customize "$id" "$MODPATH" "$TMPDIR" "$zip" "$ksufact"
+        rc=$?
+        rm -rf "$TMPDIR"
+        if [ "$rc" -ne 0 ]; then
+            rm -rf "$MODPATH"
+            ABORT_RM=""
+            abort "! customize.sh failed"
         fi
         rm -f "$MODPATH/customize.sh"
     else
         # legacy akis: install.sh + callbacks
         unzip -o -q "$zip" module.prop install.sh uninstall.sh -d "$TMPDIR" 2>/dev/null
-        [ -f "$TMPDIR/install.sh" ] || abort "! No install.sh!"
+        [ -f "$TMPDIR/install.sh" ] || { rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""; abort "! No install.sh!"; }
+        installer_set_env "$id" "$MODPATH" "$TMPDIR" "$zip" true
+        prepare_install_mirror
         SKIPMOUNT=false; PROPFILE=false; POSTFSDATA=false; LATESTARTSERVICE=false
         print_modname() { ui_print "- $MODNAME"; }
         on_install() { return 0; }
@@ -375,6 +560,7 @@ do_install() {
         . "$TMPDIR/install.sh"
         print_modname
         on_install
+        set_permissions
         [ -f "$TMPDIR/uninstall.sh" ] && cp -af "$TMPDIR/uninstall.sh" "$MODPATH/uninstall.sh"
         $SKIPMOUNT && touch "$MODPATH/skip_mount"
         $POSTFSDATA && cp -af "$TMPDIR/post-fs-data.sh" "$MODPATH/post-fs-data.sh" 2>/dev/null
@@ -383,8 +569,8 @@ do_install() {
         # legacy dosya agaci: system/ dahil her seyi acar
         unzip -o -q "$zip" -x 'META-INF/*' 'module.prop' 'install.sh' 'uninstall.sh' -d "$MODPATH" 2>/dev/null
         set_perm_recursive "$MODPATH" 0 0 0755 0644
+        rm -rf "$TMPDIR"
     fi
-    rm -rf "$TMPDIR"
     ui_print "- Done"
     ABORT_RM=""; export ABORT_RM
     # yeni modul hemen uygulansin (sadece bu modul)
@@ -403,12 +589,29 @@ ensure_init_ns() {
     fi
 }
 case "$1" in
-    mounts|services|unmount|unmount-one|mount-one|boot)
+    mounts|services|unmount|unmount-one|mount-one|boot|install|install-dir)
         ensure_init_ns "$@"
         ;;
 esac
 
 case "$1" in
+    __install_customize)
+        # Sadece run_installer_process tarafindan cagrilir; izole mount ns
+        # icinde customize.sh'i ayni shell'de source eder (fonksiyonlar ve
+        # env degiskenleri gorunur olur).
+        [ $# -ge 6 ] || { echo "! bad installer invocation"; exit 1; }
+        installer_set_env "$2" "$3" "$4" "$5" "$6"
+        prepare_install_mirror
+        if [ "$MRUN_INSTALL_NS" = "1" ]; then
+            for _bb in /system_ext/bin/busybox /data/adb/ksu/bin/busybox; do
+                if [ -x "$_bb" ]; then
+                    "$_bb" mount --make-rprivate / 2>/dev/null && break
+                fi
+            done
+        fi
+        . "$MODPATH/customize.sh"
+        exit 0
+        ;;
     mounts)
         log "stage mounts"
         MRUNT0=$(date +%s)
@@ -425,13 +628,17 @@ case "$1" in
         # adbd Load'dan once dogduysa PATH su'sunu goremez (bayat iskele);
         # sadece eksikse init'e dirilt (adb bir an duser, geri gelir).
         ADBD=$(pidof adbd 2>/dev/null | tr ' ' '\n' | head -1)
-        if [ -n "$ADBD" ] && [ -d "/proc/$ADBD" ]; then
+        if [ -n "$ADBD" ] && [ -d "/proc/$ADBD" ] && [ -x /system_ext/bin/su ]; then
             if ! nsenter -m -t "$ADBD" -- ls /system_ext/bin/su >/dev/null 2>&1; then
                 log "adbd ns stale, restarting adbd"
                 kill "$ADBD" 2>/dev/null
             fi
         fi
         each_module post-fs-data.sh
+        wait
+        # post-fs-data bazi modullerde yeni dosya uretir (or. LightningDSP
+        # audio_effects_config.xml); bunlari da bagla.
+        each_module mounts
         wait
         inject_apex_cacerts
         # dogrulama: beklenen bind'ler gercekten tuttu mu?
@@ -472,6 +679,9 @@ case "$1" in
         wait
         each_module post-fs-data.sh "$2"
         wait
+        # post-fs-data sonrasi olusan yeni modul dosyalarini da bagla
+        each_module mounts "$2"
+        wait
         inject_apex_cacerts
         ;;
     apex)
@@ -494,33 +704,61 @@ case "$1" in
         # $2 = onceden acilmis modul dizini [$3 = orijinal zip (customize ZIPFILE)]
         [ -d "$2" ] || abort "! No such directory: $2"
         [ -f "$2/module.prop" ] || abort "! No module.prop!"
-        id=$(grep_prop id "$2/module.prop")
+        stg="$2"
+        origzip="${3:-}"
+        ensure_path_su
+        id=$(grep_prop id "$stg/module.prop")
         [ -n "$id" ] || abort "! No id in module.prop!"
         case "$id" in [a-zA-Z][a-zA-Z0-9._-]*) ;; *) abort "! Invalid module id: $id" ;; esac
-        name=$(grep_prop name "$2/module.prop")
+        name=$(grep_prop name "$stg/module.prop")
         ui_print "- Installing $name ($id)"
         MODPATH="$MODDIR/$id"
         rm -rf "$MODPATH"; mkdir -p "$MODPATH" || abort "! Cannot create module dir"
-    ABORT_RM="$MODPATH"; export ABORT_RM
-        cp -af "$2"/* "$MODPATH"/ 2>/dev/null
-        cp -af "$2"/.git* "$MODPATH"/ 2>/dev/null
+        ABORT_RM="$MODPATH"; export ABORT_RM
+        cp -af "$stg"/* "$MODPATH"/ 2>/dev/null
+        cp -af "$stg"/.git* "$MODPATH"/ 2>/dev/null
         rm -f "$MODPATH/customize.sh"
         set_perm_recursive "$MODPATH" 0 0 0755 0644
-        if [ -f "$2/customize.sh" ]; then
+        TMPDIR=/data/local/tmp/mrun-inst-$$
+        rm -rf "$TMPDIR"; mkdir -p "$TMPDIR" || { rm -rf "$MODPATH"; ABORT_RM=""; abort "! No tmp space"; }
+        if [ -f "$stg/customize.sh" ]; then
+            is_mmt=0
+            for f in "$stg/common/functions.sh" "$MODPATH/common/functions.sh"; do
+                if [ -f "$f" ] && grep -q 'mount_mirrors' "$f" 2>/dev/null; then is_mmt=1; break; fi
+            done
+            if [ "$is_mmt" = 1 ] && [ ! -f "$origzip" ] && grep -q 'unzip' "$stg/customize.sh" 2>/dev/null; then
+                rm -rf "$MODPATH" "$TMPDIR"; ABORT_RM=""
+                abort "! install-dir requires original zip path for customize.sh"
+            fi
+            [ -f "$origzip" ] || origzip="$stg"
+            ksufact=true
+            [ "$is_mmt" = 1 ] && ksufact=false
             ui_print "- Running customize.sh"
-            MODPATH="$MODPATH" TMPDIR="$2" ZIPFILE="${3:-$2}" OUTFD=1 \
-                KSU=true KSU_MAGIC_MOUNT=true sh "$2/customize.sh" 2>&1 \
-                || abort "! customize.sh failed"
-        elif [ -f "$2/install.sh" ]; then
+            run_installer_process customize "$id" "$MODPATH" "$TMPDIR" "$origzip" "$ksufact"
+            rc=$?
+            rm -rf "$TMPDIR"
+            if [ "$rc" -ne 0 ]; then
+                rm -rf "$MODPATH"
+                ABORT_RM=""
+                abort "! customize.sh failed"
+            fi
+            rm -f "$MODPATH/customize.sh"
+        elif [ -f "$stg/install.sh" ]; then
             ui_print "- Running install.sh (legacy)"
+            installer_set_env "$id" "$MODPATH" "$TMPDIR" "$stg" true
+            prepare_install_mirror
             SKIPMOUNT=false; PROPFILE=false; POSTFSDATA=false; LATESTARTSERVICE=false
             print_modname() { ui_print "- $MODNAME"; }
             on_install() { return 0; }
             set_permissions() { return 0; }
-            MODNAME="$name"; MODPATH="$MODPATH"; TMPDIR="$2"
-            . "$2/install.sh"
+            MODNAME="$name"; MODPATH="$MODPATH"; TMPDIR="$TMPDIR"
+            . "$stg/install.sh"
             print_modname
             on_install
+            set_permissions
+            rm -rf "$TMPDIR"
+        else
+            rm -rf "$TMPDIR"
         fi
         ui_print "- Done"
     ABORT_RM=""; export ABORT_RM

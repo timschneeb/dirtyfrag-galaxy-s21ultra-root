@@ -71,6 +71,8 @@ int             g_fast_mode;  /* boot: skip serve window + cleanup */
 int             g_load_kko;   /* run-34: patch KernelSU kko after success */
 volatile int    g_window_close; /* load flow done: close serve window early */
 static volatile int g_foreground; /* Java activity foreground panic guard */
+static volatile int g_kko_live;   /* KKO insmod confirmed by native stage */
+static volatile int g_native_done = 1; /* nativeRunAll finished cleanup */
 
 /* IV = AES256_ECB_DEC(key, old_content) XOR desired
  * When kernel CBC-decrypts: plaintext = AES_DEC(key, ciphertext) XOR IV
@@ -816,6 +818,16 @@ Java_df_root_ExploitRunner_nativeSetForeground(JNIEnv *env, jclass clz __attribu
     __sync_synchronize();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_df_root_ExploitRunner_nativeKkoLive(JNIEnv *env, jclass clz __attribute__((unused))) {
+    return g_kko_live ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_df_root_ExploitRunner_nativeIsDone(JNIEnv *env, jclass clz __attribute__((unused))) {
+    return g_native_done ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_df_root_ExploitRunner_nativeRunAll(JNIEnv *env, jclass clz __attribute__((unused)),
                                                jobject reporter_obj,
@@ -856,6 +868,10 @@ Java_df_root_ExploitRunner_nativeRunAll(JNIEnv *env, jclass clz __attribute__((u
     (void)softReboot;
     g_fast_mode = fastMode ? 1 : 0;
     g_load_kko  = loadKko ? 1 : 0;
+    g_window_close = 0;
+    g_kko_live = 0;
+    g_native_done = 0;
+    __sync_synchronize();
 
     struct PatchRestore libcxx_r = {0};
 
@@ -949,6 +965,8 @@ Java_df_root_ExploitRunner_nativeRunAll(JNIEnv *env, jclass clz __attribute__((u
                 REPORTLN("***SUCCESS*** (daemon + ko confirmed, wb-closed: %s)",
                          saw_dfwb ? "YES" : "NO");
                 if (g_load_kko) {
+                    g_kko_live = 1;
+                    __sync_synchronize();
                     int live = 0;
                     for (int t = 0; t < 30 && !live; t++) {
                         if (access("/dev/dfINIT", F_OK) == 0) {
@@ -1001,5 +1019,7 @@ done:
     restore_hook(&libcxx_r, reporter);
     fadvise_drop(kCrashDump, reporter);
     free(libcxx_r.shell_orig);
+    __sync_synchronize();
+    g_native_done = 1;
     return rc;
 }

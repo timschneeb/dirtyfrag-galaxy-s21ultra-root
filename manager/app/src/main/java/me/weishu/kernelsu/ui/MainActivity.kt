@@ -54,6 +54,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import kotlinx.coroutines.flow.MutableStateFlow
+import me.weishu.kernelsu.ManagerBootstrap
 import me.weishu.kernelsu.Natives
 import me.weishu.kernelsu.R
 import me.weishu.kernelsu.ui.component.bottombar.BottomBar
@@ -108,8 +109,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val isManager = Natives.isManager
-        if (isManager && !Natives.requireNewKernel()) install()
+        val bootstrapReady = ManagerBootstrap.ensureReady(this)
+        if (bootstrapReady && ManagerBootstrap.claimLoadList()) {
+            androidx.lifecycle.ViewModelProvider(this)[me.weishu.kernelsu.ui.viewmodel.SuperUserViewModel::class.java].loadAppList()
+        }
+        val isManager = bootstrapReady && Natives.isManager
+        if (isManager && bootstrapReady && !Natives.requireNewKernel()) install()
 
         setContent {
             val viewModel = viewModel<MainActivityViewModel>()

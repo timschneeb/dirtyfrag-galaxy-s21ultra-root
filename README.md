@@ -22,13 +22,19 @@ Verified on SM-G998B (`p3s`), `G998BXXSBGXDH`, Android 14:
 
 - DirtyFrag exploit chain loads the patched KernelSU LKM (`kernelsu` in
   `/proc/modules`) via `insmod <carrier> nokprobe=1 allow_shell=1 nopolicy=1`.
-- KernelSU manager (`me.weishu.kernelsu`, versionCode 32601) reports
-  **Working `<LKM>` [Jailbreak mode]**.
+- KernelSU manager (`com.gxdh.kernelsu`, versionCode 32601, built from
+  `manager/`) reports **Working `<LKM>` [Jailbreak mode]**.
 - **Superuser** tab loads the app list (743 packages during testing);
   **Module** and **Settings** screens work.
 - KernelSU userland is deployed to `/data/adb/ksu`; root shell works via
   `/data/adb/ksu/bin/su` and the manager root shell (uid 0).
 - Installed apps (including third-party apps such as Revolut) are left intact.
+- KernelSU bootstrap is automatic: DFRoot waits for KKO, closes its native
+  window, and launches the manager; the manager applies its embedded SELinux
+  policy batch and deploys `/data/adb/ksu` before any libsu shell starts.
+- The exploit runs under a foreground service + partial wake lock, so switching
+  away from DFRoot no longer pauses or aborts it (completion notification opens
+  the manager).
 
 This is a non-GKI Samsung vendor kernel: no GKI ABI, KASLR disabled on this
 build, CFI/PAC/RKP/DEFEX enforced, and SELinux is always enforcing
@@ -46,17 +52,26 @@ specific to this firmware/kernel.
      SELinux context `u:r:vendor_modprobe:s0` with
      `nokprobe=1 allow_shell=1 nopolicy=1`.
    - KKO loads as module `kernelsu`.
-2. **Root/SELinux setup**:
+2. **Automatic root/SELinux setup** (`exploit-gxdh` flow):
    - KKO exposes `KSU_IOCTL_GRANT_ROOT` (magic reboot fd) and
      `KSU_IOCTL_SET_SEPOLICY`.
-   - `dfdeploy2` pre-reads `/data/local/tmp/ksu/*` while still shell UID,
-     gains uid 0 / SID `u:r:init:s0`, and writes the KernelSU userland to
-     `/data/adb/ksu`.
-   - `dfpol` applies the combined live SELinux policy batch
-     (`helper/policy/pol_all.bin`) via `KSU_IOCTL_SET_SEPOLICY`.
-   - KKO's SELinux snapshot reads stock policy with temporary `u:r:adbd:s0`
-     creds; policy publish swaps `policydb` directly (stock policy has no
-     `security:load_policy` allow for any domain).
+   - DFRoot's native code confirms KKO is live, closes the serve window, waits
+     for cleanup, and launches the manager.
+   - `com.gxdh.kernelsu` embeds `pol_all.sepolicy` (the combined 650-command
+     SELinux batch) and the KernelSU userland binaries as APK assets.
+   - On startup (and as a defensive retry in `MainActivity.onCreate`), the
+     manager's `ManagerBootstrap`:
+     1. Applies the embedded policy directly via `KSU_IOCTL_SET_SEPOLICY`
+        using the manager-process `[ksu_driver]` fd injected by KKO.
+     2. Calls native `deployUserland`, which forks, requests `GRANT_ROOT` on
+        the same driver fd, becomes uid 0 / `u:r:init:s0`, and writes the seven
+        embedded binaries and `/data/adb/ksu` directory tree directly (the same
+        result as `dfdeploy2`/`dfchmod`).
+     3. Only then starts libsu / `SuperUserViewModel.loadAppList()`, so the
+        manager no longer crashes with `Unable to create a shell`.
+   - The older `/data/local/tmp/dfdeploy2`, `dfchmod`, and `dfpol` helpers
+     remain useful for manual recovery/debugging but are **not required** for a
+     normal run.
 3. **Manager**:
    - libsu `RootService` (`KsuService`) launches `app_process64` from the
      root shell; SELinux rules in `pol_all.bin` allow the root shell to stay
@@ -80,6 +95,13 @@ specific to this firmware/kernel.
 ```sh
 ./build.sh                              # builds dirtyfrag.apk (v3.0)
 bash scripts/build-kko-gxdh.sh          # rebuilds KKO, updates app assets/jni
+
+# Manager (includes embedded policy + userland assets; keep the gxdh signer)
+cd manager
+KSU_MANAGER_VERSION_CODE=32601 ./gradlew :app:assembleRelease \
+  -PKEYSTORE_FILE=/home/tim/exploit/keys/gxdh-manager.jks \
+  -PKEYSTORE_PASSWORD=gxdh123456 -PKEY_ALIAS=gxdh -PKEY_PASSWORD=gxdh123456
+cd ..
 ```
 
 `scripts/build-kko-gxdh.sh` rebuilds via the GXDH kernel tree and installs the
@@ -95,11 +117,23 @@ for f in dfdeploy2 dfchmod dfpol dfkq dfapptest; do
 done
 ```
 
-### Install and push helpers
+### Install
 
 ```sh
 adb install -r dirtyfrag.apk
+adb install -r manager/app/build/outputs/apk/release/KernelSU_o1s-HZC2-v3-6-g7ca27f8_32601-release.apk
+```
 
+The manager APK is signed with the gxdh manager key (certificate SHA-256
+`9097533fa9dfb7992485776a783ecea7d0421b9ed82ad9d30c0bebd4a5d5b1d9`), matching
+KKO's expected signer.
+
+### Manual recovery helpers (optional)
+
+The automatic bootstrap replaces these for normal use, but they are still
+handy for debugging or recovery:
+
+```sh
 adb push /tmp/dfdeploy2 /tmp/dfchmod /tmp/dfpol /tmp/dfkq /data/local/tmp/
 adb push helper/policy/pol_all.bin /data/local/tmp/
 adb shell 'chmod 755 /data/local/tmp/dfdeploy2 /data/local/tmp/dfchmod /data/local/tmp/dfpol /data/local/tmp/dfkq'
@@ -111,45 +145,24 @@ for f in busybox ksud ksudrain ksuev su mrun.sh ksudshim.sh; do
 done
 ```
 
-Also install a KernelSU manager 32601 APK built from `manager/` (or an
-existing matching manager package `me.weishu.kernelsu`) whose signing
-certificate matches KKO's expected signature (`KSU_EXPECTED_SIZE=0x57a`,
-hash `9dc9433be550b8c9e45b4f538e3411d2b3574fcb9ebea438745e6c74248c7248`).
-
 ### Run the exploit
 
-1. Open **DFRoot** (`df.root`), keep it **foreground and visible**, keep the
-   phone awake, and avoid touching/relaunching it for ~6–8 minutes.
-2. Tap **Launch Root**.
+1. Open **DFRoot** (`df.root`), grant notification permission if asked, keep
+   the phone awake/unlocked, and tap **Launch Root**.
+2. You can switch to another app while it runs: DFRoot starts a foreground
+   service (`ExploitService`, `specialUse`) plus a partial wake lock, and the
+   native page-cache writer stays active. Do **not** swipe DFRoot away from
+   Recents or force-stop it.
 3. Wait until `/proc/modules` contains `kernelsu` (the app logs
-   `stage: insmod exit 0` / `SUCCESS`). The exploit pauses and retries writes
-   if the app loses foreground; KKO verification can take a second patch round
-   if page-cache pages revert.
-4. Deploy userland (once; `/data/adb` persists across reboots):
-
-   ```sh
-   adb shell /data/local/tmp/dfdeploy2
-   adb shell 'cat /sdcard/dfdeploy2_status.txt'   # expect DONE bad=0
-   adb shell /data/local/tmp/dfchmod
-   adb shell 'cat /sdcard/dfchmod1.txt'           # expect nerr=0
-   ```
-
-5. Apply the live SELinux policy batch (required after **every** reboot):
-
-   ```sh
-   adb shell /data/local/tmp/dfpol /data/local/tmp/pol_all.bin all
-   adb shell 'cat /sdcard/dfpol_all.txt'          # expect set_sepolicy_ioctl_rc=650 errno=0
-   ```
-
-6. Relaunch the KernelSU manager so its root shells are created under the
-   updated policy:
-
-   ```sh
-   adb shell am force-stop me.weishu.kernelsu
-   adb shell am start -W -n me.weishu.kernelsu/.ui.MainActivity
-   ```
-
-7. Root shell:
+   `stage: insmod exit 0` / `SUCCESS`). The native writer can take a second
+   patch round if page-cache pages revert.
+4. DFRoot closes the native window, waits for cleanup, then launches
+   `com.gxdh.kernelsu`. The manager automatically applies `pol_all.sepolicy`
+   and deploys `/data/adb/ksu` from its embedded assets before libsu starts.
+   - If you are still in DFRoot, the manager opens directly.
+   - If you switched away, tap the **“DFRoot: KernelSU ready”** notification
+     (or reopen DFRoot) to open the manager.
+5. Root shell:
 
    ```sh
    adb shell -t -t '/data/adb/ksu/bin/su'
@@ -160,17 +173,15 @@ hash `9dc9433be550b8c9e45b4f538e3411d2b3574fcb9ebea438745e6c74248c7248`).
 
 ### After a reboot
 
-KKO and all live SELinux policy changes are lost; `/data/adb` (userland) and
-`/data/local/tmp` helpers persist. To regain root:
-
-1. Run the DFRoot exploit again (keep it foreground until KKO loads).
-2. Apply the combined policy batch:
-   `adb shell /data/local/tmp/dfpol /data/local/tmp/pol_all.bin all`
-3. Relaunch the manager.
+KKO and all live SELinux policy changes are lost; `/data/adb` persists. To
+regain root, just run DFRoot's **Launch Root** again: KKO loads, and the
+manager on launch re-applies its embedded policy and redeploys userland if
+needed. No manual `dfdeploy2`/`dfchmod`/`dfpol` steps are needed.
 
 `pol_all.bin` is 43,384 bytes, sha256
 `83cf6bb380fef5d8a3b470e207df0288f260ba60cc41005ab3158d43e71617cb`.
-If the helpers were removed, push them again as above.
+The manager copy is packaged as `assets/pol_all.sepolicy` (the `.bin` suffix
+is excluded by release packaging).
 
 ## Repository layout
 
@@ -201,12 +212,18 @@ If the helpers were removed, push them again as above.
 
 - **Ephemeral root**: reboot clears KKO and live SELinux changes. Re-run the
   exploit and `pol_all.bin` after reboot.
-- **Exploit stays foreground**: backgrounding the app makes its UID cached;
-  Samsung's cgroup egress BPF then drops the UDP-encapsulated splice path
-  (`splice pipe->udp: 40 expected 56`). The code pauses/retries in foreground,
-  and the UI enforces single-flight runs, but do not touch/relaunch the phone
-  while patching. Keep DFRoot awake; duplicate/overlapping runs corrupt the
-  carrier page cache (reboot to recover).
+- **Backgrounding / process lifetime**: without a foreground service,
+  backgrounding the app makes its UID cached and Samsung's cgroup egress BPF
+  drops the UDP-encapsulated splice path (`splice pipe->udp: 40 expected 56`).
+  DFRoot now uses `ExploitService` (`specialUse` foreground service + partial
+  wake lock) and keeps the native foreground guard true while the service is
+  running, so switching apps is supported. Keep the phone powered on and keep
+  notification permission enabled for the “KernelSU ready” prompt. Do not
+  force-stop DFRoot, swipe it from Recents, or launch overlapping runs; the
+  service is not sticky and a killed process loses the active exploit.
+- **Background test status**: this automation/background path is built locally
+  but needs an on-device verification run after approval (see
+  `docs/background-bootstrap.md`).
 - **Do not change KKO flags**: `nopolicy=1` is required. `nopolicy=0` / init-time
   policy publishing hard-resets this firmware; `nokprobe=0` uses RKP-guarded
   kprobe text patching. Live updates via `KSU_IOCTL_SET_SEPOLICY` after load

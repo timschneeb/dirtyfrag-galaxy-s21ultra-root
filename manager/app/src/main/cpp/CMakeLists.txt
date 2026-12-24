@@ -14,6 +14,7 @@ add_library(kernelsu
         SHARED
         jni.cc
         ksu.cc
+        userland.cc
         )
 
 target_include_directories(kernelsu PRIVATE .)
