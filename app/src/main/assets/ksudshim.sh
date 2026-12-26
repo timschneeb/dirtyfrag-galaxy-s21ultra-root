@@ -136,7 +136,21 @@ case "$1" in
             log "- userland install handled by ManagerBootstrap"
         fi
         ;;
-    feature|sepolicy|boot-restore|uninstall|resetprop|debug|su)
+    feature)
+        case "$2" in
+            save)
+                # Preferences are persisted by the manager; live feature
+                # values are applied through the KSU driver ioctls.
+                exit 0
+                ;;
+            *)
+                # Runtime feature get/set is done by the manager natively.
+                log "feature command handled by manager: $2"
+                exit 0
+                ;;
+        esac
+        ;;
+    sepolicy|boot-restore|uninstall|resetprop|debug|su)
         log "not supported: $1"
         return 1
         ;;

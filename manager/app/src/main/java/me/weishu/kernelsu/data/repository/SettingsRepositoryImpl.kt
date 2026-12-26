@@ -98,10 +98,12 @@ class SettingsRepositoryImpl : SettingsRepository {
     // o1s: feature durumlari shell (ksud CLI) yerine driver ioctl
     // uzerinden okunur; tum handler'lar kko'da kayitli (destekleniyor).
     // kalici deger katmani yok (daemon yok) -> canli deger dondurulur.
-    // o1s: su_compat bayragi kko'da hicbir yeri okumuyor (olu anahtar);
     // umount anahtari calisiyor ama kapali kalmasi istenmiyor (gizlenme
-    // her zaman acik). ikisi de "unsupported" -> gri, secilemez.
-    override suspend fun getSuCompatStatus(): String = "unsupported"
+    // her zaman acik) -> "unsupported" -> gri, secilemez.
+    // Su compat isi KKO'da: feature handler + allowlist'li UID'ler icin
+    // exec/stat tracepoint yonlendirmesi. Mod 2 (disable always) bootstrap
+    // baslangicinda yeniden uygulanir; mod 0/1 KKO varsayilani true.
+    override suspend fun getSuCompatStatus(): String = "supported"
 
     override suspend fun getSuCompatPersistValue(): Long? = if (Natives.isSuEnabled()) 1L else 0L
 

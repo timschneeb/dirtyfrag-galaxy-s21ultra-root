@@ -199,6 +199,7 @@ static int samsung_sucompat_hook_init(void)
 
     if (ksu_no_kprobe) {
         pr_info("hook_manager: sucompat kprobes skipped (nokprobe)\n");
+        ksu_sucompat_init();
         return 0;
     }
     if (!ksu_syscall_table)
@@ -441,6 +442,16 @@ static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
      * pending exec. */
     if (id == __NR_execve || id == __NR_execveat)
         ksu_su_grant_on_exec(regs, id);
+
+    /* Tracepoint stat/access rewrite for the classic su path: makes
+     * `sh -c su` PATH lookup succeed without a /system/bin/su file. */
+    if (ksu_su_compat_enabled &&
+        (id == __NR_newfstatat || id == __NR_faccessat || id == __NR_statx
+#ifdef __NR_faccessat2
+         || id == __NR_faccessat2
+#endif
+        ))
+        ksu_sucompat_rewrite_stat(regs, id);
 
     /* Manager driver-FD install (replaces reboot_kprobe, RKP-fatal):
      * reboot(DEADBEEF, CAFEBABE, cmd, &out_fd) -> task_work installs FD. */

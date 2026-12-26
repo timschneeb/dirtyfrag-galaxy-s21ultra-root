@@ -263,6 +263,54 @@ int ksu_su_grant_current_async(void)
 	return 0;
 }
 
+/* Stat/access lookup redirection for the classic su path.
+ * Root apps commonly run `sh -c su`, and the shell stats each PATH entry
+ * before exec'ing it. /system/bin/su has no on-disk file, so without this
+ * lookup fails before execve and the tracepoint exec redirect never runs.
+ * Point only lookup calls at /system/bin/sh (same mode, existing): the
+ * subsequent execve(/system/bin/su) is redirected to ksud by
+ * ksu_su_grant_on_exec and receives the deferred root grant. */
+void ksu_sucompat_rewrite_stat(struct pt_regs *regs, long id)
+{
+	const char __user *fn;
+	char path[32];
+	long ret;
+
+	if (!ksu_su_compat_enabled)
+		return;
+	if (!ksu_is_allow_uid_for_current(current_uid().val))
+		return;
+	if (id == __NR_newfstatat || id == __NR_faccessat || id == __NR_statx
+#ifdef __NR_faccessat2
+	    || id == __NR_faccessat2
+#endif
+	)
+		fn = (const char __user *)PT_REGS_PARM2(regs);
+	else
+		return;
+
+	memset(path, 0, sizeof(path));
+	ret = ksu_b_probe_user_read(path, fn, sizeof(path));
+	if (ret < 0 || path[0] != '/')
+		return;
+	if (strcmp(path, SU_ALIAS1) != 0 && strcmp(path, SU_ALIAS2) != 0)
+		return;
+
+	{
+		static const char sh_path[] = SH_PATH;
+		char __user *spath = (char __user *)current_user_stack_pointer() -
+				     sizeof(sh_path);
+
+		if (probe_user_write(spath, sh_path, sizeof(sh_path))) {
+			pr_info_ratelimited("ksu su stat redirect: stack write failed\n");
+			return;
+		}
+		regs->__PT_PARM2_REG = (unsigned long)spath;
+		pr_info_ratelimited("ksu su stat redirect: %s(%d) %s -> %s\n",
+				    current->comm, current_uid().val, path, SH_PATH);
+	}
+}
+
 void ksu_su_grant_on_exec(struct pt_regs *regs, long id)
 {
 	const char __user *fn;
@@ -291,6 +339,13 @@ void ksu_su_grant_on_exec(struct pt_regs *regs, long id)
 		 * invoked by absolute path. */
 		return;
 	}
+	/* Classic su can be toggled off via KSU_FEATURE_SU_COMPAT. Keep the
+	 * internal paths (zygisk, sulog drainer, ksuev, adb-root shell) alive
+	 * when the classic su option is disabled. */
+	if (!ksu_su_compat_enabled &&
+	    (!strcmp(path, SU_BIN_PATH) || !strcmp(path, SU_ALIAS1) ||
+	     !strcmp(path, SU_ALIAS2) || !strcmp(path, SU_ALIAS3)))
+		return;
 	/* ReZygisk daemons launch from root shells (services stage). The
 	 * allowlist denies uid 0 and the full escape aborts there, so queue
 	 * bless-only work (DEFEX sync pre-image, same trace timing that
@@ -515,6 +570,8 @@ static int ksu_bprm_su_hook(struct linux_binprm *bprm)
 		return ret;
 	/* NOTE: bprm hook never installs here (-22); root-launched daemon
 	 * blessing lives in the trace path (ksu_zygisk_bless_async). */
+	if (!ksu_su_compat_enabled)
+		return 0;
 	if (!ksu_is_allow_uid_for_current(current_uid().val))
 		return 0;
 	/* Standart akis: sadece acik su ikilisi grant uretir (SU_PATH

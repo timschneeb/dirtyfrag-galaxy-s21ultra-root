@@ -230,9 +230,16 @@ is excluded by release packaging).
   are the supported path.
 - **KKO init marker**: `/dev/dfINIT` is not created because KKO init runs in
   `vendor_modprobe` SID; this is harmless for loading/use.
-- **Manager fallback shell**: `/system/bin/su` does not exist; manager libsu
-  falls back to `sh` (root via manager bypass). Use `/data/adb/ksu/bin/su` or
-  the manager shell.
+- **Manager fallback shell / classic su**: `/system/bin/su` has no on-disk
+  file. Classic `su` support relies on KKO's `su_compat` tracepoint: exec of
+  `/system/bin/su` or `/system/xbin/su` by an allowlisted/superuser UID is
+  redirected to `/data/adb/ksud` and receives a root grant. Since 2026-12-26
+  the sys_enter tracepoint also redirects `stat`/`access` lookups of those
+  paths to `/system/bin/sh`, so shell PATH lookup (`sh -c 'su ...'`) works
+  without a `/system/bin/su` file. This requires the rebuilt KKO
+  (`d678b74e...`); the manager setting is enabled via `supported`. See
+  `docs/classic-su.md`. Manager libsu can still fall back to `sh` (root via
+  manager bypass); `/data/adb/ksu/bin/su` also works directly.
 - **No Zygisk**; **no overlayfs near `/system`** (hardlockup/watchdog reset).
 - **Firmware-specific**: fixed kernel addresses/offsets, patched KKO and
   SELinux rules target G998BXXSBGXDH; do not expect drop-in behavior on other

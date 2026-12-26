@@ -49,10 +49,10 @@ class SettingsViewModel(
 
             // Async loading for natives/features
             val suCompatStatus = repo.getSuCompatStatus()
-            val suCompatPersistValue = repo.getSuCompatPersistValue()
+            val suCompatModePref = repo.getSuCompatModePref()
             val isSuEnabled = repo.isSuEnabled()
 
-            val suCompatMode = if (suCompatPersistValue == 0L) 2 else if (!isSuEnabled) 1 else 0
+            val suCompatMode = if (suCompatModePref == 2) 2 else if (!isSuEnabled) 1 else 0
 
             val kernelUmountStatus = repo.getKernelUmountStatus()
             val isKernelUmountEnabled = repo.isKernelUmountEnabled()

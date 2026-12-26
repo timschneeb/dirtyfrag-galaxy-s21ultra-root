@@ -14,6 +14,7 @@ long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs);
 long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs);
 long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
 void ksu_su_grant_on_exec(struct pt_regs *regs, long id);
+void ksu_sucompat_rewrite_stat(struct pt_regs *regs, long id);
 
 // Queue async root grant for current (task_work, sleepable)
 int ksu_su_grant_current_async(void);

@@ -37,8 +37,40 @@ object ManagerBootstrap {
         return true
     }
 
+    /**
+     * Re-apply "Disable always" (mode 2) after KKO loads. The kernel feature
+     * defaults to enabled, so modes 0/1 need no write. Mode 1 is live-off
+     * until reboot/KKO reload and is persisted as pref 0 by the settings UI,
+     * so it naturally becomes enabled at the next boot.
+     */
+    private fun applySuCompatPreference(context: Context) {
+        val mode = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getInt("su_compat_mode", 0)
+        if (mode != 2) return
+        var ok = false
+        for (i in 0 until 20) {
+            ok = Natives.setSuEnabled(false)
+            if (ok) break
+            try {
+                Thread.sleep(100)
+            } catch (e: InterruptedException) {
+                break
+            }
+        }
+        if (ok) {
+            Log.i(TAG, "su_compat disabled (persisted mode 2)")
+        } else {
+            Log.w(TAG, "su_compat disable failed (mode 2)")
+        }
+    }
+
     @Synchronized
     fun ensureReady(context: Context): Boolean {
+        try {
+            applySuCompatPreference(context)
+        } catch (t: Throwable) {
+            Log.w(TAG, "su_compat preference apply failed", t)
+        }
         if (ready) return true
         return try {
             doEnsureReady(context)
