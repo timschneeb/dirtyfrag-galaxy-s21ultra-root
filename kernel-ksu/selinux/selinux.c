@@ -243,7 +243,12 @@ static bool is_sid_match(const struct cred *cred, u32 cached_sid, const char *fa
 
 bool is_task_ksu_domain(const struct cred *cred)
 {
-    return is_sid_match(cred, cached_su_sid, KERNEL_SU_CONTEXT);
+    /* Late-load nopolicy keeps KERNEL_SU_CONTEXT=init for cred/file ops
+     * before the manager publishes su rules, while root profiles use the
+     * stock `su` domain populated by su_domain.sepolicy. Treat both as the
+     * KSU root domain so sucompat/DEFEX/allow checks work in either. */
+    return is_sid_match(cred, cached_su_sid, KERNEL_SU_CONTEXT) ||
+           is_sid_match(cred, 0, KSU_ROOT_DOMAIN_CONTEXT);
 }
 
 bool is_ksu_domain(void)
