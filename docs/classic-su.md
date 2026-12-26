@@ -86,19 +86,36 @@ Manager Settings showed **Classic SU command** greyed out (`suCompatStatus =
 - `app/src/main/assets/kko` and `app/src/main/jni/kko-kernelsu.ko` updated
   to the rebuilt KKO.
 
-## On-device verification (requires installing both APKs and loading new KKO)
+## On-device verification (2026-12-26 20:03–20:13 CET)
 
-The currently loaded KKO is the old one, so live stat rewrite / feature
-handler cannot be exercised until a reboot + DFRoot exploit run loads the new
-KKO. Test plan after approval:
+Rebooted into fresh boot ID `980e3a19-4dd1-4296-9747-603708283417` (no KKO),
+installed both rebuilt APKs, launched DFRoot, tapped **Launch Root** at
+20:03:54 and immediately switched to the launcher to exercise the background
+path.
 
-1. Install rebuilt DFRoot + manager APKs.
-2. Reboot, launch DFRoot, wait for KKO live + manager ready notification.
-3. Open manager Settings → **Classic SU command** should be enabled
-   (`supported`), default **Enable (Default)**.
-4. As an allowlisted/superuser app run `Runtime.exec("su -c id")` and
-   `Runtime.exec("sh -c 'su -c id'")`; both should return uid 0.
-5. From adb shell (`uid 2000`, allowed by `allow_shell=1`) test
-   `/system/bin/sh -c 'su -c id'` → uid 0 (old KKO currently fails).
-6. Select the three modes and verify live disable/enable and post-reboot
-   behavior.
+- KKO (new 512,512-byte asset) finished patching and loaded at 20:11:13
+  (~7m19s); native cleanup completed at 20:11:19 (`run: DONE`).
+- The FGS stayed foreground the whole run and stopped cleanly after cleanup.
+- Background completion posted notification `df.root id=57105`
+  (`channel=dfroot_ready`): **“DFRoot: KernelSU ready / Tap to open KernelSU
+  manager”**. Tapping it at 20:12:38 opened DFRoot → manager `MainActivity`.
+- Manager bootstrap logs: `KsuDFRoot: policy applied: ret=650 commands` and
+  `KsuDFRoot: userland + libadbroot deployed to /data/adb/ksu` at 20:12:59.
+  `/data/adb/ksu/lib/libadbroot.so` exists (9,800 bytes, root 0755).
+- Manager Home shows **Working**, version `32601-2`, Superuser 16, Module 2.
+- Manager Settings → **Classic SU command** is enabled (not greyed) and shows
+  **Enable (Default)**. Since the UI derives this from the live feature,
+  `KSU_FEATURE_SU_COMPAT` is registered and reports enabled.
+- From adb shell UID 2000:
+  - `/system/bin/sh -c "su -c id"` → `uid=0(root) gid=0(root)`.
+  - `/system/bin/sh -c "/system/bin/su -c id"` → `uid=0(root)`.
+  - `ls -l /system/bin/su` shows the redirected `/system/bin/sh` stat
+    (312,056 bytes) and `command -v su` returns `/system/bin/su`, confirming
+    the tracepoint stat rewrite.
+- No crash-buffer entries for `df.root` or `com.gxdh.kernelsu`; manager stayed
+  in the foreground. Temporary 30-minute screen timeout was restored to
+  30,000 ms afterward.
+
+The three modes were not toggled during this run; the underlying feature
+ioctl, `getSuCompatStatus=supported`, live enabled readback, and the
+exec/stat classic su flows were all exercised.

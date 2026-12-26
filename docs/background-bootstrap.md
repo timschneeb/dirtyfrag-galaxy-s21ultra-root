@@ -222,3 +222,30 @@ Fixes:
 4. Confirm manager Superuser/Modules work and a root shell gives uid 0, and
    test a fresh-boot run (KKO absent, `/data/adb/ksu` perhaps present or
    removed) to verify self-bootstrap.
+
+## On-device background/bootstrap test (2026-12-26)
+
+Fresh reboot (`980e3a19-4dd1-4296-9747-603708283417`, no KKO), rebuilt APKs
+installed. Launched DFRoot, tapped **Launch Root** at 20:03:54, switched to
+launcher at 20:04:05:
+
+- Native KKO patch completed and KKO went live at 20:11:13 (~7m19s); the 30s
+  polling freeze previously seen with the old 1800 s wait no longer applies.
+- Foreground service stayed `isForeground=true` throughout; `g_kko_live`
+  triggered `KKO live; closing native window (service keeps cleanup active)`
+  and cleanup completed at 20:11:19 (`run: DONE`, ~65 ms of writes).
+- Background path posted `df.root` notification ID `57105`,
+  `channel=dfroot_ready`, title **DFRoot: KernelSU ready**, text **Tap to open
+  KernelSU manager**, with `PendingIntent` back to `df.root`.
+- Tapping the notification brought DFRoot forward and launched
+  `com.gxdh.kernelsu/me.weishu.kernelsu.ui.MainActivity` (PID 14680) within
+  ~1 s. Manager logs:
+  - `KsuDFRoot: policy applied: ret=650 commands`
+  - `KsuDFRoot: userland + libadbroot deployed to /data/adb/ksu`
+- Manager Home: **Working**, version `32601-2`, Superuser 16, Module 2.
+  `com.gxdh.kernelsu` and `df.root` had no crash-buffer entries.
+- Classic su validation is recorded in `docs/classic-su.md`:
+  `/system/bin/sh -c "su -c id"` → uid 0, `ls -l /system/bin/su` resolves via
+  the new stat redirect to `/system/bin/sh`.
+- `/data/adb/ksu/lib/libadbroot.so` now exists (9,800 bytes, root 0755).
+- Temp 30-minute `screen_off_timeout` used for testing was restored to 30,000 ms.
