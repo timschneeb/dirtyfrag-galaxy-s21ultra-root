@@ -182,6 +182,34 @@ Fixes applied (DFRoot rebuilt at 21:32, 15,441,732 bytes, same cert):
   a clean fresh-boot run needs ~8-10 minutes before KKO is live and cleanup
   completes.
 
+## ADB Root deployment fix (2026-12-26)
+
+The manager exposes ADB Root as supported (KSU feature `adb_root`), which
+makes KKO launch `adbd` with `LD_PRELOAD=/data/adb/ksu/lib/libadbroot.so` and
+root credentials. On device the feature could not be enabled because
+`/data/adb/ksu/lib/libadbroot.so` was absent:
+
+- `ManagerBootstrap` deployed the seven userland binaries but not
+  `libadbroot.so`.
+- `KsuCli.install()` calls `ksudshim.sh install --libadbroot <path>`, but the
+  shim had no `install` handler.
+- `mrun.sh hint` looked up the old manager package `me.weishu.kernelsu`
+  instead of `com.gxdh.kernelsu`.
+
+Fixes:
+
+- `ManagerBootstrap` now reads the manager APK's own
+  `nativeLibraryDir/libadbroot.so`, passes it as an eighth file to
+  `Natives.deployUserland()`, and native `userland.cc` writes it to
+  `/data/adb/ksu/lib/libadbroot.so` (mode 0755) in the same granted-root
+  child. The bootstrap revision is bumped (2), so an existing same-boot
+  prefs `ready_boot` marker forces the one-time redeploy after upgrading.
+- `jni.cc` `deployUserland` accepts the eighth file; `ksudshim.sh` accepts
+  the legacy `install --libadbroot <path>` call and copies it best-effort
+  (the native bootstrap remains authoritative).
+- `mrun.sh hint` now queries `com.gxdh.kernelsu` and can also refresh the
+  copy from the manager native library directory.
+
 ## Pending on-device verification (requires approval)
 
 1. `adb -s 192.168.178.58:5555 install -r dirtyfrag.apk` and install the

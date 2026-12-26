@@ -15,6 +15,7 @@ import java.io.File
 object ManagerBootstrap {
     private const val TAG = "KsuDFRoot"
     private const val PREFS = "dfroot_bootstrap"
+    private const val BOOTSTRAP_REVISION = 2
     private const val ASSET_POLICY = "pol_all.sepolicy"
     private val ASSETS = arrayOf(
         "ksud", "su", "ksudrain", "ksuev", "busybox", "mrun.sh", "ksudshim.sh"
@@ -52,6 +53,7 @@ object ManagerBootstrap {
         val prefs = dctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val boot = readBootId()
         if (boot != null &&
+            prefs.getInt("revision", 0) >= BOOTSTRAP_REVISION &&
             prefs.getString("ready_boot", null) == boot &&
             prefs.getBoolean("ready", false)
         ) {
@@ -84,8 +86,17 @@ object ManagerBootstrap {
             }
         }
 
-        val files = Array(ASSETS.size) { i ->
-            assets.open(ASSETS[i]).use { it.readBytes() }
+        val files = Array(ASSETS.size + 1) { i ->
+            if (i < ASSETS.size) {
+                assets.open(ASSETS[i]).use { it.readBytes() }
+            } else {
+                val lib = File(context.applicationInfo.nativeLibraryDir, "libadbroot.so")
+                if (!lib.isFile) {
+                    Log.e(TAG, "libadbroot.so missing from ${lib.absolutePath}")
+                    return false
+                }
+                lib.readBytes()
+            }
         }
         var deployRet = Int.MIN_VALUE
         for (i in 0 until 3) {
@@ -98,10 +109,12 @@ object ManagerBootstrap {
             Log.e(TAG, "deployUserland FAILED: $deployRet")
             return false
         }
-        Log.i(TAG, "userland deployed to /data/adb/ksu")
+        Log.i(TAG, "userland + libadbroot deployed to /data/adb/ksu")
 
         ready = true
-        val edit = prefs.edit().putBoolean("ready", true)
+        val edit = prefs.edit()
+            .putBoolean("ready", true)
+            .putInt("revision", BOOTSTRAP_REVISION)
         if (boot != null) {
             edit.putString("ready_boot", boot)
         }

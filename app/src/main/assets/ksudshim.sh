@@ -116,6 +116,26 @@ case "$1" in
                 ;;
         esac
         ;;
+    install)
+        # DFRoot: ManagerBootstrap already deploys libadbroot.so natively.
+        # Accept ksud's legacy install call and optionally refresh the copy.
+        shift
+        lib=""
+        if [ "$1" = "--libadbroot" ] && [ -n "$2" ]; then
+            lib="$2"
+        fi
+        if [ -n "$lib" ] && [ -f "$lib" ]; then
+            mkdir -p /data/adb/ksu/lib 2>/dev/null
+            if cp "$lib" /data/adb/ksu/lib/libadbroot.so 2>/dev/null; then
+                chmod 755 /data/adb/ksu/lib/libadbroot.so 2>/dev/null
+                log "- libadbroot.so installed"
+            else
+                log "- libadbroot.so left to ManagerBootstrap"
+            fi
+        else
+            log "- userland install handled by ManagerBootstrap"
+        fi
+        ;;
     feature|sepolicy|boot-restore|uninstall|resetprop|debug|su)
         log "not supported: $1"
         return 1

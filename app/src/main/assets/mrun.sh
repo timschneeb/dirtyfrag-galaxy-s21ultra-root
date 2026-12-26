@@ -769,7 +769,7 @@ case "$1" in
         ;;
     hint)
         # manager APK yolunu taht ipucuna yaz (paket yoksa sessiz cik)
-        P=$(cmd package path me.weishu.kernelsu 2>/dev/null | cut -d: -f2)
+        P=$(cmd package path com.gxdh.kernelsu 2>/dev/null | cut -d: -f2)
         [ -n "$P" ] || exit 0
         echo "$P" > /data/adb/ksu/.manager_apk && log "hint: $P"
         # libadbroot.so'yu manager lib'inden senkronla (ADB Root onkosulu)
