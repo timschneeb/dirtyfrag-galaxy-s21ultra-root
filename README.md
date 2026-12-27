@@ -156,7 +156,7 @@ adb shell 'chmod 755 /data/local/tmp/dfdeploy2 /data/local/tmp/dfchmod /data/loc
 
 # First-time userland deployment only (dfdeploy2 expects these before grant):
 adb shell mkdir -p /data/local/tmp/ksu
-for f in busybox ksud ksudrain ksuev su mrun.sh ksudshim.sh; do
+for f in busybox dfnsenter ksud ksudrain ksuev su mrun.sh ksudshim.sh; do
   adb push "app/src/main/assets/$f" /data/local/tmp/ksu/
 done
 ```

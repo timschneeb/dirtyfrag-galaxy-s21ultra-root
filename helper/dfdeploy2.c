@@ -37,6 +37,7 @@ static struct deploy_file files[] = {
     { "/data/local/tmp/ksu/ksudrain",   "/data/adb/ksu/bin/ksudrain",   0755, NULL, 0, -1, -1 },
     { "/data/local/tmp/ksu/ksuev",      "/data/adb/ksu/bin/ksuev",      0755, NULL, 0, -1, -1 },
     { "/data/local/tmp/ksu/busybox",    "/data/adb/ksu/bin/busybox",    0755, NULL, 0, -1, -1 },
+    { "/data/local/tmp/ksu/dfnsenter",  "/data/adb/ksu/bin/dfnsenter",  0755, NULL, 0, -1, -1 },
     { "/data/local/tmp/ksu/mrun.sh",    "/data/adb/ksu/mrun.sh",        0755, NULL, 0, -1, -1 },
     { "/data/local/tmp/ksu/ksudshim.sh","/data/adb/ksu/ksudshim.sh",    0755, NULL, 0, -1, -1 },
 };

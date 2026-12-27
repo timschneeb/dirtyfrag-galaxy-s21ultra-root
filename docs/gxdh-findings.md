@@ -338,7 +338,7 @@ when retesting; the FUSE view can show stale content if a filename is reused.
   `GRANT_ROOT` because init SID cannot read `shell_data_file` contents
   (`/data/local/tmp`); then requests magic reboot fd + `GRANT_ROOT`, creates
   `/data/adb` tree, writes:
-  - `/data/adb/ksu/bin/{ksud,su,ksudrain,ksuev,busybox}` (0755)
+  - `/data/adb/ksu/bin/{ksud,su,ksudrain,ksuev,busybox,dfnsenter}` (0755)
   - `/data/adb/ksu/{mrun.sh,ksudshim.sh}` (0755)
   - directories `ksu/{log,profile/selinux,profile/templates,module_configs}`,
     `modules`, `modules_update`, `mirror`

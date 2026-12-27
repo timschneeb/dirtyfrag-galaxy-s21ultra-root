@@ -17,7 +17,7 @@ before libsu can create a root shell:
    This is **every boot** because the policy is only changed in live kernel
    memory.
 2. `/data/adb/ksu` must contain the KernelSU userland (`ksud`, `su`,
-   `ksudrain`, `ksuev`, `busybox`, `mrun.sh`, `ksudshim.sh`) with mode 0755
+   `ksudrain`, `ksuev`, `busybox`, `dfnsenter`, `mrun.sh`, `ksudshim.sh`) with mode 0755
    and the `/data/adb/ksud` symlink. This normally persists across reboots,
    but must exist after a first install/wipe.
 
@@ -34,7 +34,7 @@ Without the policy, `KsuCli.createRootShell()` fails inside libsu with
 The manager now embeds both the policy and the userland binaries:
 
 - `manager/app/src/main/assets/pol_all.sepolicy`
-- `manager/app/src/main/assets/{ksud,su,ksudrain,ksuev,busybox,mrun.sh,ksudshim.sh}`
+- `manager/app/src/main/assets/{ksud,su,ksudrain,ksuev,busybox,dfnsenter,mrun.sh,ksudshim.sh}`
 
 `ManagerBootstrap.ensureReady()` runs synchronously at the start of
 `KernelSUApplication.onCreate()` (after user unlock, before
@@ -249,3 +249,36 @@ launcher at 20:04:05:
   the new stat redirect to `/system/bin/sh`.
 - `/data/adb/ksu/lib/libadbroot.so` now exists (9,800 bytes, root 0755).
 - Temp 30-minute `screen_off_timeout` used for testing was restored to 30,000 ms.
+
+## Module install nsenter fix (2026-12-27)
+
+Installing/updating modules from the manager failed right after
+`mrun: entering init mountns` with exit code 1.
+
+Root cause: the manager's libsu shell inherits the app's mount namespace, so
+`mrun.sh ensure_init_ns()` must switch to init's mount namespace. On this
+firmware:
+
+- stock Android 14 toybox `nsenter` misparses `-t PID` with namespace flags and
+  attempts to open `/proc/0/ns/mnt`;
+- the bundled managed busybox has `unshare` but no `nsenter` applet.
+
+Fix:
+
+- Added `helper/dfnsenter.c` (static aarch64 helper, NDK r29), deployed as
+  `/data/adb/ksu/bin/dfnsenter` (the ninth manager userland file; bootstrap
+  revision 5).
+- `mrun.sh` uses `dfnsenter` for all mount-namespace switches: init-ns entry,
+  `peel_mount` for zygote/app namespaces, APEX cacerts injection, and the adbd
+  namespace check.
+- Updated `ManagerBootstrap.kt`, `jni.cc`, `userland.cc`, manual deploy helpers
+  (`dfdeploy2`, `dfchmod`, `deploy.sh`), and asset lists.
+
+Verified on the current rooted boot after installing the rebuilt manager APK
+(`KernelSU_o1s-HZC2-v3-13-gbd0923a_32601-release.apk`):
+`KsuDFRoot: userland + libadbroot deployed to /data/adb/ksu`,
+`/data/adb/ksu/bin/dfnsenter` present (418,432 bytes, 0755), and invoking
+`mrun.sh install /nonexistent_mrun_probe.zip` from the manager's mount
+namespace logged `mrun: entering init mountns` followed by
+`! Zip not found: /nonexistent_mrun_probe.zip` instead of the previous
+`nsenter` exit 1.

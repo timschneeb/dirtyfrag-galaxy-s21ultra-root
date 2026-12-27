@@ -12,6 +12,10 @@ MODDIR=/data/adb/modules
 MIRRORDIR=/data/adb/mirror
 MOUNTLIST=/data/adb/mirror/.mounted
 
+# Android 14 toybox nsenter on this firmware ignores -t (targets /proc/0);
+# the bundled busybox lacks nsenter, so use the deployed tiny helper.
+NSE=/data/adb/ksu/bin/dfnsenter
+
 log() { echo "mrun: $1"; }
 # umask: ayna kopyalari herkesin okuyacagi sekilde (TrustManager app
 # uid'iyle okur; 600 olursa depo bos gorunur!)
@@ -57,7 +61,7 @@ peel_mount() {
         case "$pid" in *[!0-9]*) continue ;; esac
         if is_zygote_ns "$pid"; then
             [ -d "/proc/$pid" ] || continue
-            timeout 8 nsenter -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
+            timeout 8 "$NSE" -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
             ZPIDS="$ZPIDS $pid"
         fi
     done
@@ -67,7 +71,7 @@ peel_mount() {
     for pid in $APIDS; do
         case "$pid" in *[!0-9]*|"") continue ;; esac
         [ -d "/proc/$pid" ] || continue
-        timeout 8 nsenter -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
+        timeout 8 "$NSE" -m -t "$pid" -- sh -c "umount '$t' 2>/dev/null; umount -l '$t' 2>/dev/null"
     done
     # hala bagliysa basarisiz say (kayit kalsin, retry)
     is_mounted "$t" && return 1
@@ -332,7 +336,7 @@ inject_apex_cacerts() {
             pid=${d#/proc/}
             case "$pid" in *[!0-9]*) continue ;; esac
             if is_zygote_ns "$pid"; then
-                if ! nsenter -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
+                if ! "$NSE" -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
                     fresh=0; break
                 fi
             fi
@@ -383,13 +387,13 @@ inject_apex_cacerts() {
             ZPIDS="$ZPIDS $pid"
         fi
     done
-    nsenter -m -t 1 -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
+    "$NSE" -m -t 1 -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
     APP_PIDS=$(ps -A -o PID,PPID 2>/dev/null | awk -v z="$ZPIDS" 'BEGIN{n=split(z,a)} NR>1{for(i in a) if($2==a[i]) print $1}')
     n=0
     for pid in $ZPIDS $APP_PIDS; do
         case "$pid" in *[!0-9]*|"") continue ;; esac
         [ -d "/proc/$pid" ] || continue
-        if nsenter -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null; then
+        if "$NSE" -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null; then
             n=$((n+1))
         fi
     done
@@ -406,9 +410,9 @@ inject_apex_cacerts() {
         for pid in $ZPIDS; do
             case "$pid" in *[!0-9]*|"") continue ;; esac
             [ -d "/proc/$pid" ] || continue
-            if ! nsenter -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
+            if ! "$NSE" -m -t "$pid" -- ls "/apex/com.android.conscrypt/cacerts/$sentinel" >/dev/null 2>&1; then
                 miss=$((miss+1))
-                nsenter -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
+                "$NSE" -m -t "$pid" -- mount -o bind "$STAGE" /apex/com.android.conscrypt/cacerts 2>/dev/null
             fi
         done
     fi
@@ -585,7 +589,7 @@ ensure_init_ns() {
     if [ "$(readlink /proc/self/ns/mnt 2>/dev/null)" != "$(readlink /proc/1/ns/mnt 2>/dev/null)" ]; then
         log "entering init mountns"
         # sh ile cagir: shebang exec (/data) DEFEX'e takilir, sh okumak guvenli
-        NSENTERED=1 exec /system/bin/toybox nsenter -m -t 1 /system/bin/sh "$0" "$@"
+        NSENTERED=1 exec "$NSE" -m -t 1 /system/bin/sh "$0" "$@"
     fi
 }
 case "$1" in
@@ -629,7 +633,7 @@ case "$1" in
         # sadece eksikse init'e dirilt (adb bir an duser, geri gelir).
         ADBD=$(pidof adbd 2>/dev/null | tr ' ' '\n' | head -1)
         if [ -n "$ADBD" ] && [ -d "/proc/$ADBD" ] && [ -x /system_ext/bin/su ]; then
-            if ! nsenter -m -t "$ADBD" -- ls /system_ext/bin/su >/dev/null 2>&1; then
+            if ! "$NSE" -m -t "$ADBD" -- ls /system_ext/bin/su >/dev/null 2>&1; then
                 log "adbd ns stale, restarting adbd"
                 kill "$ADBD" 2>/dev/null
             fi

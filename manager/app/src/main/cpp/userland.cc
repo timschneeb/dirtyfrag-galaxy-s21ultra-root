@@ -19,7 +19,7 @@
 
 namespace {
 
-constexpr int kDeployFileCount = 8;
+constexpr int kDeployFileCount = 9;
 
 const char *const kDeployDirs[] = {
     "/data/adb",
@@ -43,6 +43,7 @@ const char *const kDeployDest[kDeployFileCount] = {
     "/data/adb/ksu/bin/ksudrain",
     "/data/adb/ksu/bin/ksuev",
     "/data/adb/ksu/bin/busybox",
+    "/data/adb/ksu/bin/dfnsenter",
     "/data/adb/ksu/mrun.sh",
     "/data/adb/ksu/ksudshim.sh",
     "/data/adb/ksu/lib/libadbroot.so",

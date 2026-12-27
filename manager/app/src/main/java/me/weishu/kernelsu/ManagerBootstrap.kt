@@ -15,14 +15,14 @@ import java.io.File
 object ManagerBootstrap {
     private const val TAG = "KsuDFRoot"
     private const val PREFS = "dfroot_bootstrap"
-    private const val BOOTSTRAP_REVISION = 3
+    private const val BOOTSTRAP_REVISION = 5
     private const val POLICY_REVISION = 2
     private const val ASSET_POLICY = "pol_all.sepolicy"
     private const val ASSET_POLICY_SU = "su_domain.sepolicy"
     private const val EXPECTED_POLICY_COMMANDS = 650 + 37
     private const val ROOT_DOMAIN = "u:r:su:s0"
     private val ASSETS = arrayOf(
-        "ksud", "su", "ksudrain", "ksuev", "busybox", "mrun.sh", "ksudshim.sh"
+        "ksud", "su", "ksudrain", "ksuev", "busybox", "dfnsenter", "mrun.sh", "ksudshim.sh"
     )
 
     @Volatile

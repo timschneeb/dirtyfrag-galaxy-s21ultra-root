@@ -110,7 +110,8 @@ int main(void)
         "/data/adb", "/data/adb/ksu", "/data/adb/ksu/bin",
         "/data/adb/ksu/bin/ksud", "/data/adb/ksu/bin/su",
         "/data/adb/ksu/bin/ksudrain", "/data/adb/ksu/bin/ksuev",
-        "/data/adb/ksu/bin/busybox", "/data/adb/ksu/mrun.sh",
+        "/data/adb/ksu/bin/busybox", "/data/adb/ksu/bin/dfnsenter",
+        "/data/adb/ksu/mrun.sh",
         "/data/adb/ksu/ksudshim.sh", "/data/adb/ksud",
         "/data/adb/ksu/lib",
     };

@@ -16,8 +16,9 @@ cp "$S/ksud" "$D/bin/ksud" 2>/dev/null
 cp "$S/ksudrain" "$D/bin/ksudrain" 2>/dev/null
 cp "$S/ksuev" "$D/bin/ksuev" 2>/dev/null
 cp "$S/busybox" "$D/bin/busybox" 2>/dev/null
+cp "$S/dfnsenter" "$D/bin/dfnsenter" 2>/dev/null
 [ -f "$D/bin/su" ] || log "FAIL bin copies"
-chmod 755 "$D/bin/su" "$D/bin/ksud" "$D/bin/ksudrain" "$D/bin/ksuev" "$D/bin/busybox" 2>/dev/null
+chmod 755 "$D/bin/su" "$D/bin/ksud" "$D/bin/ksudrain" "$D/bin/ksuev" "$D/bin/busybox" "$D/bin/dfnsenter" 2>/dev/null
 chmod 755 "$D" "$D/bin" 2>/dev/null
 chmod 755 /data/adb 2>/dev/null
 ln -sf "$D/bin/ksud" /data/adb/ksud 2>/dev/null

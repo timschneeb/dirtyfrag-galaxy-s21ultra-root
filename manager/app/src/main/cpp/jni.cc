@@ -359,7 +359,7 @@ Java_me_weishu_kernelsu_Natives_setSepolicy(JNIEnv *env, jobject thiz, jbyteArra
     return ret;
 }
 
-// DFRoot: deploy the 7 embedded userland files plus the manager's
+// DFRoot: deploy the embedded userland files plus the manager's
 // libadbroot.so into /data/adb/ksu in one granted-root child.
 extern "C"
 JNIEXPORT jint JNICALL
@@ -368,7 +368,7 @@ Java_me_weishu_kernelsu_Natives_deployUserland(JNIEnv *env, jobject thiz, jobjec
     if (!files) {
         return -EINVAL;
     }
-    constexpr int kCount = 8;
+    constexpr int kCount = 9;
     if (env->GetArrayLength(files) != kCount) {
         return -EINVAL;
     }
