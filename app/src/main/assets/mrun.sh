@@ -16,6 +16,32 @@ MOUNTLIST=/data/adb/mirror/.mounted
 # the bundled busybox lacks nsenter, so use the deployed tiny helper.
 NSE=/data/adb/ksu/bin/dfnsenter
 
+# Module scripts expect common tools (wget/xz/unxz...) that stock GXDH
+# lacks in PATH; /system_ext/bin does not exist on this firmware. Expose
+# bundled busybox applets via symlinks in a dedicated dir appended to PATH
+# so system commands keep priority and only missing tools resolve here.
+_MRUN_BB=/data/adb/ksu/bin/busybox
+_MRUN_BBAPPS=/data/adb/ksu/busybox-bin
+setup_busybox_path() {
+    [ -x "$_MRUN_BB" ] || return 0
+    if [ ! -x "$_MRUN_BBAPPS/wget" ] || [ ! -x "$_MRUN_BBAPPS/xz" ] || [ ! -x "$_MRUN_BBAPPS/unxz" ]; then
+        _mrun_bbtmp="$_MRUN_BBAPPS.new.$$"
+        rm -rf "$_mrun_bbtmp" 2>/dev/null
+        if mkdir -p "$_mrun_bbtmp" 2>/dev/null && \
+            "$_MRUN_BB" --install -s "$_mrun_bbtmp" >/dev/null 2>&1; then
+            rm -rf "$_MRUN_BBAPPS" 2>/dev/null
+            mv "$_mrun_bbtmp" "$_MRUN_BBAPPS" 2>/dev/null || rm -rf "$_mrun_bbtmp" 2>/dev/null
+        else
+            rm -rf "$_mrun_bbtmp" 2>/dev/null
+        fi
+    fi
+    case ":${PATH:-}:" in
+        *":$_MRUN_BBAPPS:"*) ;;
+        *) PATH="${PATH:+$PATH:}$_MRUN_BBAPPS"; export PATH ;;
+    esac
+}
+setup_busybox_path
+
 log() { echo "mrun: $1"; }
 # umask: ayna kopyalari herkesin okuyacagi sekilde (TrustManager app
 # uid'iyle okur; 600 olursa depo bos gorunur!)

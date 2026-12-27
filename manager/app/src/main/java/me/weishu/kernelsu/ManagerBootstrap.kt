@@ -15,7 +15,7 @@ import java.io.File
 object ManagerBootstrap {
     private const val TAG = "KsuDFRoot"
     private const val PREFS = "dfroot_bootstrap"
-    private const val BOOTSTRAP_REVISION = 5
+    private const val BOOTSTRAP_REVISION = 6
     private const val POLICY_REVISION = 2
     private const val ASSET_POLICY = "pol_all.sepolicy"
     private const val ASSET_POLICY_SU = "su_domain.sepolicy"

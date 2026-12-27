@@ -8,6 +8,30 @@
 MODDIR=/data/adb/modules
 MRUN=/data/adb/ksu/mrun.sh
 
+# Same bundled-busybox PATH fallback as mrun.sh: module action/update
+# scripts need wget/xz/unxz even though stock GXDH PATH lacks them.
+_KS_SBB=/data/adb/ksu/bin/busybox
+_KS_SBBAPPS=/data/adb/ksu/busybox-bin
+setup_busybox_path() {
+    [ -x "$_KS_SBB" ] || return 0
+    if [ ! -x "$_KS_SBBAPPS/wget" ] || [ ! -x "$_KS_SBBAPPS/xz" ] || [ ! -x "$_KS_SBBAPPS/unxz" ]; then
+        _ks_sbbtmp="$_KS_SBBAPPS.new.$$"
+        rm -rf "$_ks_sbbtmp" 2>/dev/null
+        if mkdir -p "$_ks_sbbtmp" 2>/dev/null && \
+            "$_KS_SBB" --install -s "$_ks_sbbtmp" >/dev/null 2>&1; then
+            rm -rf "$_KS_SBBAPPS" 2>/dev/null
+            mv "$_ks_sbbtmp" "$_KS_SBBAPPS" 2>/dev/null || rm -rf "$_ks_sbbtmp" 2>/dev/null
+        else
+            rm -rf "$_ks_sbbtmp" 2>/dev/null
+        fi
+    fi
+    case ":${PATH:-}:" in
+        *":$_KS_SBBAPPS:"*) ;;
+        *) PATH="${PATH:+$PATH:}$_KS_SBBAPPS"; export PATH ;;
+    esac
+}
+setup_busybox_path
+
 log() { echo "ksudshim: $1"; }
 
 # --- module.prop helper (installer.sh ile ayni semantik) ---

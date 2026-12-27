@@ -282,3 +282,38 @@ Verified on the current rooted boot after installing the rebuilt manager APK
 namespace logged `mrun: entering init mountns` followed by
 `! Zip not found: /nonexistent_mrun_probe.zip` instead of the previous
 `nsenter` exit 1.
+
+## Module installer busybox PATH fallback (2026-12-27)
+
+After the nsenter fix, `frida-ksu` install still failed during `customize.sh`
+with `! network unreachable, using fallback 17.24.3` and then a download
+error. The installer's `lib.sh` only tests for `curl`/`wget` (for API lookup
+and download) and `xz`/`unxz`/`7z` (for extraction) in `PATH`.
+
+On this firmware `/system_ext/bin` does not exist and the default `PATH`
+contains no `curl`, `wget`, `xz`, or `unxz`. The bundled managed
+`/data/adb/ksu/bin/busybox` (BusyBox v1.36.1-osm0sis) does provide `wget`,
+`xz`, and `unxz` applets, but `/data/adb/ksu/bin` is not in `PATH` and only
+real helper binaries live there.
+
+Fix:
+
+- `mrun.sh` and `ksudshim.sh` now call `setup_busybox_path()` at startup:
+  if `/data/adb/ksu/bin/busybox` exists, it atomically populates
+  `/data/adb/ksu/busybox-bin` via `busybox --install -s` (symlinks back to
+  the managed busybox; avoids clobbering real `su`/`ksud` helpers in
+  `/data/adb/ksu/bin`) and appends that directory to `PATH`.
+- Because both the module installer (`mrun.sh`) and module action shim
+  (`ksudshim.sh`) export this `PATH`, `customize.sh`, `install.sh`, and
+  `action.sh` can use `wget`/`xz`/`unxz`.
+- `ManagerBootstrap.kt` bootstrap revision bumped to 6 so the updated scripts
+  are redeployed on the same boot.
+
+Verified after installing the rebuilt manager APK
+(`KernelSU_o1s-HZC2-v3-14-gb00e4b4_32601-release.apk`, SHA-256
+`d906e3460e2e2ba0b0a940063376a57dc9174ce44ef8b3fe881f7278721698fc`):
+`KsuDFRoot: userland + libadbroot deployed to /data/adb/ksu`; deployed
+`mrun.sh`/`ksudshim.sh` match the workspace; `/data/adb/ksu/busybox-bin`
+contains 353 applet symlinks (including `wget`, `xz`, `unxz`); and the
+`frida-ksu` v17.24.3 module zip installed successfully, producing
+`/data/adb/modules/frida-ksu/system/bin/frida-server` (85,826,152 bytes).
