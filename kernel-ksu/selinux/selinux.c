@@ -288,10 +288,16 @@ void escape_to_root_for_adb_root(void)
         return;
     }
 
-    if (transive_to_domain(KERNEL_SU_CONTEXT, cred, true)) {
-        pr_err("transive domain failed.\n");
-        ksu_b_abort_creds(cred);
-        return;
+    /* ADB root runs the adbd daemon and its shell children with the same
+     * credentials. Use the populated su root domain so adbd/shell do not
+     * land in init and have toybox transitions drop them into toolbox. */
+    if (transive_to_domain(KSU_ROOT_DOMAIN_CONTEXT, cred, true)) {
+        pr_err("transive su domain failed, falling back to init.\n");
+        if (transive_to_domain(KERNEL_SU_CONTEXT, cred, true)) {
+            pr_err("transive domain failed.\n");
+            ksu_b_abort_creds(cred);
+            return;
+        }
     }
     ksu_b_commit_creds(cred);
 }

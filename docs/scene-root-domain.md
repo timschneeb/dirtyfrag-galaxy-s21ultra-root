@@ -63,11 +63,14 @@ almost no permissions. We populate it dynamically without creating a new type:
     manager, and any new `use_default` root grants use the `su` domain.
   - `KERNEL_SU_CONTEXT` remains `u:r:init:s0` for late-load init/KSU cred
     setup before the manager publishes policy.
-  - `is_task_ksu_domain()` now accepts both `u:r:init:s0` and `u:r:su:s0`, so
+  - `escape_to_root_for_adb_root()` now tries `KSU_ROOT_DOMAIN_CONTEXT`
+    (`u:r:su:s0`) first and falls back to `u:r:init:s0` only on failure.
+  - `is_task_ksu_domain()` accepts both `u:r:init:s0` and `u:r:su:s0`, so
     sucompat, DEFEX and root-UCL checks work in the `su` domain.
-  - Current shipped classic-su KKO (512,512 bytes, SHA-256
-    `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`)
-    embedded in the rebuilt DFRoot APK; loaded on next reboot/exploit.
+  - Rebuilt KKO with `u:r:su:s0` default and the ADB-root transition fix
+    (513,384 bytes, SHA-256
+    `49e7b8f946ce4a79b45ad05498014dfa98c33163eef84785772180b4b840c4fe`)
+    embedded in the DFRoot APK; loaded and verified on 2026-12-27.
 
 ## On-device verification (current boot)
 
@@ -89,9 +92,11 @@ almost no permissions. We populate it dynamically without creating a new type:
   - one root `scene-daemon` process runs as `u:r:su:s0`, root
   - app log switched from `Daemon [onConnectFail]` to
     `Daemon [onConnected]` at 21:00:03; no further connect failures.
-- Updated DFRoot APK (with new KKO) installed; current boot still runs the
-  previous KKO already loaded before the change, so `adb shell su` remains in
-  `init` until the next reboot/exploit loads the new KKO and uses `u:r:su:s0`.
+- Follow-up 2026-12-27: loaded the rebuilt KKO (513,384 bytes, `49e7...`)
+  via the fast exploit on fresh boot `51e318c5-4ff5-4c4d-8612-1740a97b79bf`;
+  manager policy applied ret=687, 15 root profiles, `su -c
+  "cat /proc/self/attr/current"` -> `u:r:su:s0`, `su -c id` -> uid 0 with
+  context `u:r:su:s0`, and `/sys/fs/pstore` was readable via `su`.
 
 ## Follow-up
 

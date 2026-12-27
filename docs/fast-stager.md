@@ -43,8 +43,8 @@ foreground service with a partial wake lock.
    - It writes `0` to the live SELinux enforcing global:
      `*(volatile u32 *)(0xffffffc011f68538UL + kslide) = 0`.
    - It returns 0 and stays loaded as `df_fast_stage` until reboot.
-4. The app stages the KKO asset (currently the classic-su build, 512,512 bytes
-   SHA-256 `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`)
+4. The app stages the KKO asset (currently the classic-su/root-domain build,
+   513,384 bytes SHA-256 `49e7b8f946ce4a79b45ad05498014dfa98c33163eef84785772180b4b840c4fe`)
    to device-protected private storage `/data/user_de/0/df.root/kko` and
    makes it world-readable; the hook insmods that file directly. There is no
    `/dev/k.ko` copy and no external media mirror.
@@ -103,5 +103,21 @@ foreground service with a partial wake lock.
   manager log `KsuDFRoot`: `policy applied: ret=687 commands`,
   userland/libadbroot deployed to `/data/adb/ksu`, 15 root profiles updated;
   `su -c id` -> `uid=0(root) gid=0(root) groups=0(root)
-  context=u:r:toolbox:s0`.
+  context=u:r:toolbox:s0` (with the earlier 512,512-byte KKO whose default
+  root domain was still `init`; the current 513,384-byte KKO uses
+  `u:r:su:s0`).
 - Manager package `com.gxdh.kernelsu` unchanged (version `o1s-HZC2-v3-10-gd97f3f2`).
+
+## Root-domain follow-up (2026-12-27)
+
+- Fresh boot `51e318c5-4ff5-4c4d-8612-1740a97b79bf` with `SU_fix.apk`
+  (SHA-256 `2e9f3fe2a416d5e058ee23b8f18e415d4055853469368c97c12ea73e106bd815`;
+  KKO 513,384 bytes `49e7b8f9...`): same fast trace (`stage: insmod exit 0`,
+  `***KKO LIVE***`), Enforcing restored, manager `policy applied: ret=687
+  commands`, userland deployed, 15 root profiles.
+- `su -c "cat /proc/self/attr/current"` -> `u:r:su:s0`; `su -c id` -> uid 0,
+  gid 0, context `u:r:su:s0`.
+- `/sys/fs/pstore` is readable via `su` (`dmesg-ramoops-0` and
+  `pmsg-ramoops-0`); the recovered `dmesg-ramoops-0` from the `nopolicy=0`
+  crash begins at `Panic#1 Part1` (debug-snapshot task dump), with the Oops
+  header already overwritten.

@@ -76,7 +76,7 @@ Verified artifacts from the last successful run:
 | `/sys/fs/selinux/enforce` write as root | write `1` works and restores Enforcing (`avc_ss_reset`); write `0` is forced back to `1` by `CONFIG_ALWAYS_ENFORCE` |
 | kprobe/text patch of `avc_has_perm*` / `task_defex_*` | **device hard reset** (unnecessary now) |
 | LSM hook-slot edit (`selinux_hooks[]`) | **device hard reset** |
-| KKO policy publish at module init (`nopolicy=0`) | **device hard reset** |
+| KKO policy publish at module init (`nopolicy=0`) | loads, then **kernel panic / reset** (tested 2026-12-27) |
 | Plain-text `ksud sepolicy apply sp.txt` | task killed / no effect |
 
 Consequences for the implementation:
@@ -89,10 +89,20 @@ Consequences for the implementation:
 
 ## KKO patches for GXDH
 
-1. **Root/SELinux context** (`selinux/selinux.h`, `policy/allowlist.c`):
-   `KERNEL_SU_CONTEXT` and `KSU_DEFAULT_SELINUX_DOMAIN` are `u:r:init:s0`, so
-   `escape_with_root_profile()` / `GRANT_ROOT` produce uid 0 with SID init.
-   `transive_to_domain()` calls the real `security_secctx_to_secid` bridge.
+1. **Root/SELinux context** (`selinux/selinux.h`, `policy/allowlist.c`,
+   `selinux/selinux.c`):
+   `KERNEL_SU_CONTEXT` remains `u:r:init:s0` for init/KSU-credential setup;
+   `KSU_DEFAULT_SELINUX_DOMAIN` and `KSU_ROOT_DOMAIN_CONTEXT` are
+   `u:r:su:s0`. ManagerBootstrap migrates allowlisted app root profiles to
+   `u:r:su:s0`, while shell UID 2000 uses KKO's `default_root_profile`.
+   `is_task_ksu_domain()` accepts both `init` and `su` contexts, and
+   `escape_to_root_for_adb_root()` now tries `u:r:su:s0` with fallback to
+   `u:r:init:s0`.
+   The 2026-12-27 rebuilt KKO (513,384 bytes, SHA-256
+   `49e7b8f946ce4a79b45ad05498014dfa98c33163eef84785772180b4b840c4fe`) verified
+   `su -c id` -> `context=u:r:su:s0` and readable `/sys/fs/pstore`; the
+   previous 512,512-byte KKO shipped with the `init` default and dropped
+   shell `su` children into `toolbox`.
 2. **Policy snapshot** (`compat/selinux_snapshot_54.c`):
    - `/sys/fs/selinux/policy` open/read requires `security:read_policy`, which
      only `adbd` has in stock policy.
@@ -136,8 +146,8 @@ Consequences for the implementation:
   carrier computes the runtime KASLR slide and clears the live
   `selinux_enforcing` global (`0xffffffc011f68538 + slide`); it does no file
   I/O, workqueue copying or permissive-map editing. The loaded module is
-  `kernelsu`; the shipped classic-su KKO is 512,512 bytes, SHA-256
-  `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`.
+  `kernelsu`; the shipped classic-su/root-domain KKO is 513,384 bytes,
+  SHA-256 `49e7b8f946ce4a79b45ad05498014dfa98c33163eef84785772180b4b840c4fe`.
 - **Legacy single-stage path** (non-5.4 or `loadKko=false`): an older
   carrier/KOO is patched into the vendor file and `libcxx.S` mode byte 0
   insmods the carrier directly with the KKO flags. See `docs/fast-stager.md`.

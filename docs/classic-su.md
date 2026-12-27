@@ -61,6 +61,9 @@ Manager Settings showed **Classic SU command** greyed out (`suCompatStatus =
     the real `/data/adb/ksu/bin/su`.
 - New KKO: 512,512 bytes, SHA-256
   `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`.
+  Superseded 2026-12-27 by the 513,384-byte KKO, SHA-256
+  `49e7b8f946ce4a79b45ad05498014dfa98c33163eef84785772180b4b840c4fe`,
+  adding the `u:r:su:s0` default root domain and ADB-root transition fix.
 
 ### Manager / shim
 

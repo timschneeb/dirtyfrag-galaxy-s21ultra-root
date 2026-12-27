@@ -63,7 +63,7 @@ as soon as KKO loads. The port is specific to this firmware/kernel.
    - The stager's init computes the runtime KASLR slide from `system_wq` and
      writes `0` to the live `selinux_enforcing` global; it performs no file
      I/O, no workqueue copy and no permissive-map mutation. The second-stage
-     hook loads the app-staged 512,512-byte KKO directly from
+     hook loads the app-staged 513,384-byte KKO directly from
      `/data/user_de/0/df.root/kko` (readable private storage; no external
      mirror is needed).
    - KKO loads as module `kernelsu`; non-5.4 targets keep the legacy
@@ -263,7 +263,8 @@ is excluded by release packaging).
   the sys_enter tracepoint also redirects `stat`/`access` lookups of those
   paths to `/system/bin/sh`, so shell PATH lookup (`sh -c 'su ...'`) works
   without a `/system/bin/su` file. This requires the rebuilt KKO
-  (`d678b74e...`); the manager setting is enabled via `supported`. See
+  (`49e7b8f9...`, with the `u:r:su:s0` default root domain); the manager
+  setting is enabled via `supported`. See
   `docs/classic-su.md`. Manager libsu can still fall back to `sh` (root via
   manager bypass); `/data/adb/ksu/bin/su` also works directly.
 - **No Zygisk**; **no overlayfs near `/system`** (hardlockup/watchdog reset).
