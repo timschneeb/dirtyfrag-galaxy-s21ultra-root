@@ -36,22 +36,38 @@ Verified on SM-G998B (`p3s`), `G998BXXSBGXDH`, Android 14:
   away from DFRoot no longer pauses or aborts it (completion notification opens
   the manager).
 
-This is a non-GKI Samsung vendor kernel: no GKI ABI, KASLR disabled on this
-build, CFI/PAC/RKP/DEFEX enforced, and SELinux is always enforcing
-(`CONFIG_ALWAYS_ENFORCE`; `policydb.permissive_map` is inert). The port is
-specific to this firmware/kernel.
+This is a non-GKI Samsung vendor kernel: no GKI ABI, KASLR enabled (the
+runtime slide changes every boot and is derived from the exported `system_wq`
+symbol), and CFI/PAC/RKP/DEFEX enforced. Production GXDH user builds are
+compiled with `CONFIG_ALWAYS_ENFORCE`, so `policydb.permissive_map` is inert.
+The fast stager instead computes the runtime KASLR slide and temporarily
+clears the live `selinux_enforcing` global (`0xffffffc011f68538 + slide`);
+the second-stage hook restores Enforcing through `/sys/fs/selinux/enforce`
+as soon as KKO loads. The port is specific to this firmware/kernel.
 
 ## How it works
 
-1. **DirtyFrag exploit** (`app/src/main/jni/exp.c`):
+1. **DirtyFrag exploit** (`app/src/main/jni/exp.c`, fast two-stage stager):
    - Patches `/apex/com.android.runtime/bin/crash_dump64` with a 1,392-byte
      `splicehelper` page-cache writer.
-   - Overwrites `/vendor/lib64/libbodyid.arcsoft.so` with the embedded KKO
-     (`kernelsu.ko`, 510,584 bytes) and verifies sampled blocks.
-   - Patches the libc++ hook; the stage worker execs `/vendor/bin/insmod` in
-     SELinux context `u:r:vendor_modprobe:s0` with
-     `nokprobe=1 allow_shell=1 nopolicy=1`.
-   - KKO loads as module `kernelsu`.
+   - On Android 14 / kernel 5.4 (SM-G998B/GXDH), overwrites
+     `/vendor/lib64/libbodyid.arcsoft.so` with the embedded 9,536-byte
+     stripped `df_fast_stage.ko` (not the 512 KB KKO), verifies it, and
+     **skips the old ~7-minute 512 KB page-cache KKO patch**.
+   - Patches the libc++ hook; the worker execs `/vendor/bin/insmod` in SELinux
+     context `u:r:vendor_modprobe:s0` twice: first the small stager, then
+     `/data/user_de/0/df.root/kko` with `nokprobe=1 allow_shell=1 nopolicy=1`.
+     After the second insmod succeeds, the hook writes `1` to
+     `/sys/fs/selinux/enforce` (restoring Enforcing and calling
+     `avc_ss_reset`) before marking success.
+   - The stager's init computes the runtime KASLR slide from `system_wq` and
+     writes `0` to the live `selinux_enforcing` global; it performs no file
+     I/O, no workqueue copy and no permissive-map mutation. The second-stage
+     hook loads the app-staged 512,512-byte KKO directly from
+     `/data/user_de/0/df.root/kko` (readable private storage; no external
+     mirror is needed).
+   - KKO loads as module `kernelsu`; non-5.4 targets keep the legacy
+     single-stage/page-cache KKO path.
 2. **Automatic root/SELinux setup** (`exploit-gxdh` flow):
    - KKO exposes `KSU_IOCTL_GRANT_ROOT` (magic reboot fd) and
      `KSU_IOCTL_SET_SEPOLICY`.
@@ -205,7 +221,8 @@ is excluded by release packaging).
     `pol_binderfix2.bin` — individual stages used during bring-up.
   - `gen_pol_fix.py`, `gen_pol_svcfix.py` — batch generators/examples.
 - `scripts/` — kernel/KKO build wrappers.
-- `docs/` — technical notes (`docs/gxdh-findings.md`), manager screenshot.
+- `docs/` — technical notes (`docs/gxdh-findings.md`,
+  `docs/fast-stager.md`), manager screenshot.
 - `lkm/` — legacy DirtyFrag module sources.
 
 ## Known limitations
@@ -228,6 +245,15 @@ is excluded by release packaging).
   policy publishing hard-resets this firmware; `nokprobe=0` uses RKP-guarded
   kprobe text patching. Live updates via `KSU_IOCTL_SET_SEPOLICY` after load
   are the supported path.
+- **Fast stager enforcing window**: the carrier clears the live
+  `selinux_enforcing` global at init so the second-stage direct KKO insmod is
+  allowed. Once step 2 succeeds, the libc++ hook writes `1` to
+  `/sys/fs/selinux/enforce` (which restores Enforcing and calls
+  `avc_ss_reset`) before creating the success markers. If step 2 fails, the
+  carrier stays loaded and SELinux remains permissive until reboot; there is
+  no delayed-restore worker (the earlier ebitmap/permissive_map restore path
+  hung and reset the device). Module `df_fast_stage` remains loaded until
+  reboot.
 - **KKO init marker**: `/dev/dfINIT` is not created because KKO init runs in
   `vendor_modprobe` SID; this is harmless for loading/use.
 - **Manager fallback shell / classic su**: `/system/bin/su` has no on-disk

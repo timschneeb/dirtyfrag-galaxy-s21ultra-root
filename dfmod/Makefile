@@ -7,8 +7,9 @@ obj-m += df_perm_v6.o
 obj-m += df_sel_lsm.o
 obj-m += df_stage_lsm.o
 obj-m += df_stage_perm.o
+obj-m += df_fast_stage.o
 
-# SELinux internals (policydb/permissive_map) for the permissive stager
+# SELinux internals (policydb/permissive_map) for the baseline stager modules
 ccflags-y += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include -I$(srctree)/security/selinux/ss \
              -I$(objtree)/security/selinux -I$(objtree)/security/selinux/include
 

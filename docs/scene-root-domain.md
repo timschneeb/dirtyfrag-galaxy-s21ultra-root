@@ -40,8 +40,9 @@ almost no permissions. We populate it dynamically without creating a new type:
 - `helper/policy/gen_su_domain.py` generates
   `helper/policy/su_domain.bin` (37 commands; also packaged as
   `manager/app/src/main/assets/su_domain.sepolicy`):
-  - `type_state permissive su` (inert under `CONFIG_ALWAYS_ENFORCE`, kept for
-    upstream parity)
+  - `type_state permissive su` (kept for upstream parity; it is inert on
+    production GXDH because `CONFIG_ALWAYS_ENFORCE` makes `permissive_map`
+    unused — the allow-all rules below are what actually grant root powers)
   - adds `su` to `mlstrustedsubject`, `netdomain`, `bluetoothdomain`
   - `allow su` all classes/permissions, plus reciprocal Magisk/KSU rules
     (servicemanager, logd, hwservicemanager, fd/fifo/unix, binder,
@@ -64,8 +65,8 @@ almost no permissions. We populate it dynamically without creating a new type:
     setup before the manager publishes policy.
   - `is_task_ksu_domain()` now accepts both `u:r:init:s0` and `u:r:su:s0`, so
     sucompat, DEFEX and root-UCL checks work in the `su` domain.
-  - New KKO (512,256 bytes, SHA-256
-    `b84428ee1b96d81bb16ce3a63b965779efe6e53fccd68ee6c4425eb7255a0147`)
+  - Current shipped classic-su KKO (512,512 bytes, SHA-256
+    `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`)
     embedded in the rebuilt DFRoot APK; loaded on next reboot/exploit.
 
 ## On-device verification (current boot)

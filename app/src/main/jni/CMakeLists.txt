@@ -34,6 +34,7 @@ ${CMAKE_SOURCE_DIR}/ko/dirtyfrag-android16-6.12.ko;\
 ${CMAKE_SOURCE_DIR}/ko/dirtyfrag-android17-6.18.ko;\
 ${CMAKE_SOURCE_DIR}/ko/dirtyfrag-android15-5.4.ko;\
 ${CMAKE_SOURCE_DIR}/ko/dirtyfrag-android14-5.4.ko;\
+${CMAKE_SOURCE_DIR}/ko/df_fast_stage.ko;\
 ${CMAKE_SOURCE_DIR}/kko-kernelsu.ko;\
 ${CMAKE_SOURCE_DIR}/splicehelper")
 

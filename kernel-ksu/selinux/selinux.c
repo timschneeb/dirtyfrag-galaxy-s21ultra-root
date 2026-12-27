@@ -38,6 +38,7 @@ void ksu_sync_blob_sizes(void)
  * does not cause a functional failure.
  */
 static u32 cached_su_sid __read_mostly = 0;
+static u32 cached_root_sid __read_mostly = 0;
 static u32 cached_zygote_sid __read_mostly = 0;
 static u32 cached_init_sid __read_mostly = 0;
 static u32 cached_shell_sid __read_mostly = 0;
@@ -166,7 +167,7 @@ void cache_sid(void)
 {
     int err;
 
-    err = ksu_b_security_secid_to_secctx(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT), &cached_su_sid);
+    err = ksu_b_security_secctx_to_secid(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT), &cached_su_sid);
     if (err) {
         pr_warn("Failed to cache kernel su domain SID: %d\n", err);
         cached_su_sid = 0;
@@ -174,7 +175,15 @@ void cache_sid(void)
         pr_info("Cached su SID: %u\n", cached_su_sid);
     }
 
-    err = ksu_b_security_secid_to_secctx(ZYGOTE_CONTEXT, strlen(ZYGOTE_CONTEXT), &cached_zygote_sid);
+    err = ksu_b_security_secctx_to_secid(KSU_ROOT_DOMAIN_CONTEXT, strlen(KSU_ROOT_DOMAIN_CONTEXT), &cached_root_sid);
+    if (err) {
+        pr_warn("Failed to cache root domain SID: %d\n", err);
+        cached_root_sid = 0;
+    } else {
+        pr_info("Cached root domain SID: %u\n", cached_root_sid);
+    }
+
+    err = ksu_b_security_secctx_to_secid(ZYGOTE_CONTEXT, strlen(ZYGOTE_CONTEXT), &cached_zygote_sid);
     if (err) {
         pr_warn("Failed to cache zygote SID: %d\n", err);
         cached_zygote_sid = 0;
@@ -182,7 +191,7 @@ void cache_sid(void)
         pr_info("Cached zygote SID: %u\n", cached_zygote_sid);
     }
 
-    err = ksu_b_security_secid_to_secctx(INIT_CONTEXT, strlen(INIT_CONTEXT), &cached_init_sid);
+    err = ksu_b_security_secctx_to_secid(INIT_CONTEXT, strlen(INIT_CONTEXT), &cached_init_sid);
     if (err) {
         pr_warn("Failed to cache init SID: %d\n", err);
         cached_init_sid = 0;
@@ -190,7 +199,7 @@ void cache_sid(void)
         pr_info("Cached init SID: %u\n", cached_init_sid);
     }
 
-    err = ksu_b_security_secid_to_secctx(SHELL_CONTEXT, strlen(SHELL_CONTEXT), &cached_shell_sid);
+    err = ksu_b_security_secctx_to_secid(SHELL_CONTEXT, strlen(SHELL_CONTEXT), &cached_shell_sid);
     if (err) {
         pr_warn("Failed to cache shell SID: %d\n", err);
         cached_shell_sid = 0;
@@ -198,7 +207,7 @@ void cache_sid(void)
         pr_info("Cached shell SID: %u\n", cached_shell_sid);
     }
 
-    err = ksu_b_security_secid_to_secctx(KSU_FILE_CONTEXT, strlen(KSU_FILE_CONTEXT), &ksu_file_sid);
+    err = ksu_b_security_secctx_to_secid(KSU_FILE_CONTEXT, strlen(KSU_FILE_CONTEXT), &ksu_file_sid);
     if (err) {
         pr_warn("Failed to cache ksu_file SID: %d\n", err);
         ksu_file_sid = 0;
@@ -248,7 +257,7 @@ bool is_task_ksu_domain(const struct cred *cred)
      * stock `su` domain populated by su_domain.sepolicy. Treat both as the
      * KSU root domain so sucompat/DEFEX/allow checks work in either. */
     return is_sid_match(cred, cached_su_sid, KERNEL_SU_CONTEXT) ||
-           is_sid_match(cred, 0, KSU_ROOT_DOMAIN_CONTEXT);
+           is_sid_match(cred, cached_root_sid, KSU_ROOT_DOMAIN_CONTEXT);
 }
 
 bool is_ksu_domain(void)

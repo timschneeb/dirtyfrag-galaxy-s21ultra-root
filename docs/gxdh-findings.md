@@ -45,22 +45,36 @@ Verified artifacts from the last successful run:
 
 ## Platform constraints
 
-- Non-GKI Samsung vendor kernel; KASLR is disabled on this build (fixed kernel
-  addresses are valid). KKO still resolves symbols at runtime via its custom
-  resolver.
-- `CONFIG_ALWAYS_ENFORCE` is forced by Samsung's SELinux Makefile;
-  `AVD_FLAGS_PERMISSIVE` is `0`, so `policydb.permissive_map` is inert.
-- `selinux_enforcing` is protected/shadowed by RKP; raw writes read back `1`.
+- Non-GKI Samsung vendor kernel; **KASLR is enabled** and the runtime slide
+  changes every boot. Runtime addresses are derived from an exported-symbol
+  anchor (`&system_wq - 0xffffffc011b6f180UL`). KKO still resolves symbols at
+  runtime via its custom resolver.
+- **Corrected 2026-12-27:** production GXDH user builds **are** compiled with
+  `CONFIG_ALWAYS_ENFORCE` (Samsung's SELinux Makefile forces
+  `-DCONFIG_ALWAYS_ENFORCE=true`). Disassembly of the actual stock kernel from
+  `other/boot.img` at `avc_denied` (`0xffffffc01069521c`) shows it only loads
+  the `selinux_enforcing` global (`0xffffffc011f68538`) and ORs the
+  `AVC_STRICT` bit; it never tests `AVD_FLAGS_PERMISSIVE` (which compiles to
+  `0x0000`). `security_compute_av` calls `ebitmap_get_bit` on
+  `policydb.permissive_map` but discards the result. The earlier note that
+  permissive bits are honored was wrong: `policydb.permissive_map` is inert
+  on production GXDH.
+- `selinux_enforcing` itself is plain writable memory once the KASLR slide is
+  applied. Writing `0` to `0xffffffc011f68538 + slide` works (SELinux becomes
+  permissive and `getenforce` reads `Permissive`); the carrier uses this
+  briefly, and the hook restores enforcement by writing `1` to
+  `/sys/fs/selinux/enforce` (selinuxfs calls `enforcing_set()` and
+  `avc_ss_reset()`, and this write succeeds while enforcing is cleared).
 - Stock policy has **no** `security:load_policy` allow for any domain and only
   `adbd` has `security:read_policy` on `/sys/fs/selinux/policy`.
 
-### Routes that remain blocked on GXDH
+### Routes tested on GXDH
 
 | Route | Result |
 |---|---|
-| Raw store to `selinux_enforcing` | read back `1` immediately |
-| `/sys/fs/selinux/enforce` write as root | rc 0, value stays `1` |
-| kprobe/text patch of `avc_has_perm*` / `task_defex_*` | **device hard reset** |
+| Raw store to `selinux_enforcing` at the dynamic slide | **works**: write `0` -> Permissive (carrier); earlier read-back `1` was due to stale unslid addresses |
+| `/sys/fs/selinux/enforce` write as root | write `1` works and restores Enforcing (`avc_ss_reset`); write `0` is forced back to `1` by `CONFIG_ALWAYS_ENFORCE` |
+| kprobe/text patch of `avc_has_perm*` / `task_defex_*` | **device hard reset** (unnecessary now) |
 | LSM hook-slot edit (`selinux_hooks[]`) | **device hard reset** |
 | KKO policy publish at module init (`nopolicy=0`) | **device hard reset** |
 | Plain-text `ksud sepolicy apply sp.txt` | task killed / no effect |
@@ -109,20 +123,29 @@ Consequences for the implementation:
 - `exp.c` verifies 16-byte blocks with CBC write primitives over an IPsec
   transport transform using UDP encapsulation (`openUdpEncapsulationSocket`).
 - `patch #1`: `crash_dump64` ← 1,392-byte `splicehelper`.
-- `patch #2`: `df_self_v4b` initially written to carrier offset 0; when KKO
-  loading is enabled, `patch_kko` overwrites the same carrier from offset 0
-  with the 510,584-byte KKO (padded to 510,592). The loaded module is therefore
-  `kernelsu`; the permissive stager module is not the module that ends up
-  loaded (and `permissive_map` is inert anyway due `CONFIG_ALWAYS_ENFORCE`).
-- `libcxx.S` patch: hook at `libc++.so` `0x66d04`, 712-byte stage in the
-  `0xacb20` code cave; worker grandchild sets
-  `/proc/self/attr/exec = u:r:vendor_modprobe:s0` and execs
-  `/vendor/bin/insmod /vendor/lib64/libbodyid.arcsoft.so nokprobe=1
-  allow_shell=1 nopolicy=1`.
+- **Current fast two-stage path (2026-12-27, Android 14 / 5.4):**
+  `patch_ko` writes the 9,536-byte stripped `df_fast_stage.ko` (SHA-256
+  `7f8af8ec6fe12e34c65ae6df40cd2ca869791076178e49d7ee6f84fc5a0e11e5`) into the
+  vendor carrier and verifies it; the old 512 KB KKO page-cache loop
+  (`patch_kko`, ~7 min at 300 ms/512 B throttle plus per-block helper execs)
+  is skipped. `libcxx.S` first insmods the carrier without flags, then
+  insmods `/data/user_de/0/df.root/kko` directly with
+  `nokprobe=1 allow_shell=1 nopolicy=1`; after step 2 succeeds it writes `1`
+  to `/sys/fs/selinux/enforce` to restore Enforcing before creating the
+  success markers (the hook still fits within the 1,248-byte cave). The
+  carrier computes the runtime KASLR slide and clears the live
+  `selinux_enforcing` global (`0xffffffc011f68538 + slide`); it does no file
+  I/O, workqueue copying or permissive-map editing. The loaded module is
+  `kernelsu`; the shipped classic-su KKO is 512,512 bytes, SHA-256
+  `d678b74eb3cf77a16a85a35bb703a04e701bd8bab084882b65e13ea5819812c3`.
+- **Legacy single-stage path** (non-5.4 or `loadKko=false`): an older
+  carrier/KOO is patched into the vendor file and `libcxx.S` mode byte 0
+  insmods the carrier directly with the KKO flags. See `docs/fast-stager.md`.
 - KKO marks `/dev/dfINIT` during init, but init runs in `vendor_modprobe` SID
-  and cannot create that device node; the marker is therefore absent. Module
-  loading and supercalls still succeed; the app's loadKsu stub simply times out
-  and closes the exploit window.
+  and cannot create that device node; the marker is therefore usually absent.
+  `ExploitRunner.loadKsu` now uses native `nativeKkoLive()` (`dfr0` + `dfm0`
+  markers) instead, then closes the window, waits for cleanup, and launches the
+  manager.
 
 ### Why `splice pipe->udp: 40 expected 56` happened
 

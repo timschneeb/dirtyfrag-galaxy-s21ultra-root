@@ -222,7 +222,7 @@ int __init kernelsu_init(void)
          * not calling convention (bridge verified). All is_sid_match users
          * have string fallbacks; file labeling degrades (sid 0) until the
          * policy parser is fixed. Skip for now: basic su first. */
-        // cache_sid();
+        cache_sid();
         setup_ksu_cred();
 
         // Grant current process (ksud late-load) root
